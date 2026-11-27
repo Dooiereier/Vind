@@ -1,0 +1,11 @@
+// Test kernel for the water probe (WaterProbe.cs): writes each pixel's coordinates / 64, so the C# side can check that compute
+// shaders from this mod load and run in Juno.
+#pragma kernel Fill
+
+RWTexture2D<float4> Result;
+
+[numthreads(8, 8, 1)]
+void Fill(uint3 id : SV_DispatchThreadID)
+{
+    Result[id.xy] = float4(id.x / 64.0, id.y / 64.0, 0, 1);
+}
