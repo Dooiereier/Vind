@@ -161,6 +161,6 @@ the game code is skipped with a warning instead.
 Log lines from this mod always start with `[Vind]`. In flight it logs the terrain-lookup timing
 once per planet and the wind at the craft every 10 seconds.
 
-## Versions (Forks folder)
+## Versions (git branches)
 
-No git repository here. `Forks/pre-3d-waves` is the mod without the 3D-waves work (no near-tile test, live-wave heights, debug view, swell Gerstner waves or Vind/NearWater shader; everything else as of 2026-11-27, compiles); `Forks/3d-waves` is a snapshot of the 3D-waves line (the working copy is this line). `Forks/use-version.ps1 <name>` swaps Assets/Scripts, ModData.asset, README and the real-waves plan in, after saving the active ones to `Forks/backup-<date-time>`; close Unity first.
+Local git repository, connected to https://github.com/Dooiereier/Vind. `main`: the mod without the 3D-waves work (on GitHub). `3d-waves`: the real-waves steps 1-3 (near-tile test, live-wave heights, debug view, swell Gerstner waves, Vind/NearWater shader, a modified copy of Juno's water shader); local only, never pushed (`branch.3d-waves.pushRemote` points at a remote that does not exist, so a plain `git push` there fails). Switch with Unity closed: `git switch main` / `git switch 3d-waves`, then open Unity and build. Commits use the GitHub noreply address (the account's e-mail privacy blocks the private one). `Forks/` holds the same two versions as plain folder copies (ignored by git).
