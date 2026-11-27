@@ -1,0 +1,106 @@
+// Live wind waves (Settings > Stock water "Live waves", test): a wind-driven wave spectrum turned into a tileable surface
+// normal map on the GPU every frame (Tessendorf FFT ocean), fed to Juno's water as its ripple textures. LiveWaves.cs drives it:
+// Spectrum -> 2 x log2(N) FFT passes (rows, then columns; Stockham, natural order) -> Normals. Real-waves step 2: the same
+// spectrum also gives height and sideways (choppy) displacement: a second FFT of (h + i Dx, Dz) -> Displace.
+#pragma kernel Spectrum
+#pragma kernel FftRows
+#pragma kernel FftColumns
+#pragma kernel Normals
+#pragma kernel Displace
+
+#define PI 3.14159265
+
+int _N;                 // texels per side (power of two)
+int _Ns;                // FFT stage span (1, 2, 4, ... N/2)
+int _Rotate;            // 1: write the map turned against Juno's RotateUV (its second ripple map is read at (v, 1 - u))
+float _Length;          // tile size, m
+float _Time;            // s
+float _SlopeScale;      // scales the slopes to the target mean square slope
+Texture2D<float4> _H0;  // initial spectrum: xy = h0(k), zw = conj(h0(-k))
+float _ViewRange;        // m: height shown as full black / white in the debug view
+RWTexture2D<float4> _Out;
+RWTexture2D<float4> _Out2;
+Texture2D<float4> _In;
+
+// Slopes in k-space: xy = i kx h(k,t), zw = i ky h(k,t) (complex each).
+[numthreads(8, 8, 1)]
+void Spectrum(uint3 id : SV_DispatchThreadID)
+{
+    uint n = (uint)_N, hn = n >> 1;
+    float mx = id.x < hn ? (float)id.x : (float)id.x - (float)n;
+    float my = id.y < hn ? (float)id.y : (float)id.y - (float)n;
+    float2 k = 2 * PI * float2(mx, my) / _Length;
+    float kl = length(k);
+    float w = sqrt(9.81 * kl);
+    // h = h0 e^{-iwt} + conj(h0(-k)) e^{+iwt}: each wave e^{i(k.x - wt)} travels along k, i.e. with the wind. Tessendorf's
+    // e^{+iwt} form (used before) ran the whole pattern against the wind (user: "moves in the opposite direction").
+    float c = cos(w * _Time), s = -sin(w * _Time);
+    float4 h0 = _H0[id.xy];
+    float2 h = float2(h0.x * c - h0.y * s, h0.x * s + h0.y * c) + float2(h0.z * c + h0.w * s, -h0.z * s + h0.w * c);
+    // i * kx * h = (-kx h.im, kx h.re)
+    _Out[id.xy] = float4(-k.x * h.y, k.x * h.x, -k.y * h.y, k.y * h.x);
+    // Height and sideways displacement D = -i k/|k| h (Tessendorf choppy waves). Both transforms give real results, so two
+    // are packed in one complex field: h + i Dx = (1 + kx/|k|) h; Dz = (kz/|k|) (h.im, -h.re).
+    float2 kn = kl > 1e-6 ? k / kl : 0;
+    _Out2[id.xy] = float4((1 + kn.x) * h, kn.y * float2(h.y, -h.x));
+}
+
+float2 Mul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+// One Stockham stage along x: thread (j, y) for j < N/2.
+[numthreads(8, 8, 1)]
+void FftRows(uint3 id : SV_DispatchThreadID)
+{
+    uint hn = (uint)_N >> 1, ns = (uint)_Ns, j = id.x, y = id.y;
+    if (j >= hn) return;
+    float4 v0 = _In[uint2(j, y)], v1 = _In[uint2(j + hn, y)];
+    uint r = j & (ns - 1);   // _Ns is a power of two
+    float ang = PI * (float)r / (float)ns;   // inverse transform: + sign
+    float2 t = float2(cos(ang), sin(ang));
+    float2 a1 = Mul(v1.xy, t), b1 = Mul(v1.zw, t);
+    uint d = ((j - r) << 1) + r;
+    _Out[uint2(d, y)] = float4(v0.xy + a1, v0.zw + b1);
+    _Out[uint2(d + ns, y)] = float4(v0.xy - a1, v0.zw - b1);
+}
+
+[numthreads(8, 8, 1)]
+void FftColumns(uint3 id : SV_DispatchThreadID)
+{
+    uint hn = (uint)_N >> 1, ns = (uint)_Ns, x = id.x, j = id.y;
+    if (j >= hn) return;
+    float4 v0 = _In[uint2(x, j)], v1 = _In[uint2(x, j + hn)];
+    uint r = j & (ns - 1);
+    float ang = PI * (float)r / (float)ns;
+    float2 t = float2(cos(ang), sin(ang));
+    float2 a1 = Mul(v1.xy, t), b1 = Mul(v1.zw, t);
+    uint d = ((j - r) << 1) + r;
+    _Out[uint2(x, d)] = float4(v0.xy + a1, v0.zw + b1);
+    _Out[uint2(x, d + ns)] = float4(v0.xy - a1, v0.zw - b1);
+}
+
+// Slopes (real parts) -> normal map. Encoded so both of Unity's normal-map
+// decodings read it right (UnpackNormal on DXT5nm / BC5: x = r * a, y = g): r = 1, a = x, g = y; b = z for a plain RGB read.
+// With _Rotate the source texel is the one Juno's RotateUV will show here: (u, v) = (1 - v', u'); the normal's components
+// stay in the surface axes (Juno turns only the coordinates).
+[numthreads(8, 8, 1)]
+void Normals(uint3 id : SV_DispatchThreadID)
+{
+    uint n = (uint)_N;
+    uint2 src = _Rotate != 0 ? uint2((n - id.y) & (n - 1), id.x) : id.xy;
+    float4 v = _In[src];
+    float2 slope = float2(v.x, v.z) * _SlopeScale;
+    float3 nrm = normalize(float3(-slope.x, -slope.y, 1));
+    _Out[id.xy] = float4(1, nrm.y * 0.5 + 0.5, nrm.z * 0.5 + 0.5, nrm.x * 0.5 + 0.5);
+}
+
+// Height map (metres, scaled like the slopes so it matches them): _Out = (Dx, h, Dz, 0), the sideways displacement unscaled
+// by any choppiness (applied where it is used); _Out2 = grey debug view (mid grey = sea level, +-_ViewRange = white / black).
+[numthreads(8, 8, 1)]
+void Displace(uint3 id : SV_DispatchThreadID)
+{
+    float4 v = _In[id.xy];
+    float h = v.x * _SlopeScale, dx = v.y * _SlopeScale, dz = v.z * _SlopeScale;
+    _Out[id.xy] = float4(dx, h, dz, 0);
+    float g = saturate(0.5 + 0.5 * h / max(_ViewRange, 0.01));
+    _Out2[id.xy] = float4(g, g, g, 1);
+}

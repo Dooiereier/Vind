@@ -1,0 +1,20 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Ll]ogs/
+[Uu]serSettings/
+ModAssetBundles/
+*.csproj
+*.sln
+*.user
+.vs/
+# Stock Juno ModTools; re-import instead of committing.
+Assets/ModTools/
+Assets/ModTools.meta
+
+# Preview images (large) and local version copies
+Drafts/*.png
+Drafts/*.webp
+Drafts/*.jpg
+Forks/

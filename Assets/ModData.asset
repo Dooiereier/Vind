@@ -1,0 +1,43 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 2
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: -1366777262, guid: c37b925f2b4978342b2e0b83a8fa404a, type: 3}
+  m_Name: ModData
+  m_EditorClassIdentifier: 
+  _assemblies:
+  - 0Harmony.dll
+  - Vind.dll
+  _author: Dooiereier
+  _description: 'Vind: real wind for Juno - wind, gusts, turbulence and whitecaps.
+    Links with the Volken cloud mod when both are installed. Requires Juno Harmony.'
+  _loadPriority: 1000
+  _name: Vind
+  _otherAssets:
+  - {fileID: 7200000, guid: 893e3c08945e46098bd6884833d9f5c5, type: 3}
+  - {fileID: 7200000, guid: 5be1330b23cc4f15a3c45c509650a8e5, type: 3}
+  - {fileID: 4800000, guid: 8a52976973a24345aecc88aa80de3ae6, type: 3}
+  - {fileID: 4800000, guid: cad5cce6b3847a540b706efce30fdd27, type: 3}
+  - {fileID: 4800000, guid: ff020fd468e5ca940be5c6027311cf39, type: 3}
+  _prefabs: []
+  _steamDescription: 
+  _steamLanguage: English
+  _steamPreviewPath: 
+  _steamTags: 
+  _steamTitle: 
+  _steamVisibility: 0
+  _versionMajor: 0
+  _versionMinor: 1
+  _partCategories: []
+  _parts: []
+  _partStyleExtensions: []
+  _partTextureStyles: []
+  _persistentObjects: []
+  _uiResourceDatabases: []
