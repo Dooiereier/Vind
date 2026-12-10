@@ -67,6 +67,15 @@ namespace Weather
                 nearNames);
             nearTest.Tooltip = "Test for real 3D waves later, sea tiles within 4 km of the camera drawn with Vind's copy of Juno's water material. Unchanged: should look exactly like Juno's water. Solid colour: those tiles drawn as a plain colour instead of water, to see exactly which tiles are swapped. Logs the differences between the two materials once.";
             g.Add(nearTest);
+            // TEMPORARY: finding the calm-sea blotches (user 305 / 308); remove with its shader switch once found.
+            string[] blotchNames = { "Off", "No detail patches", "No copy mix", "No medium tile", "No 3D-wave tilt", "No coast distance", "No lee / fetch" };
+            var blotchTest = new DropdownModel(
+                "Blotch test (dev)",
+                () => blotchNames[s.BlotchTest.Value],
+                name => s.SetAndSave(s.BlotchTest, System.Math.Max(0, System.Array.IndexOf(blotchNames, name))),
+                blotchNames);
+            blotchTest.Tooltip = "Temporary test: turns off one part of the 3D water at a time to find what makes soft light and dark patches on calm sea seen from above. No detail patches: the fine ripples' slow strength variation. No copy mix: only one copy of the wave pattern. No medium tile: no 500 m waves. No 3D-wave tilt: the 3D waves still move the surface but do not tilt its shading. No coast distance: the calm-weather leftover waves are as strong everywhere as far offshore. No lee / fetch: the waves ignore shelter behind land and short fetch. Off for normal play.";
+            g.Add(blotchTest);
             g.Add(new TextModel("Wind waves", WindWavesText, null, "Wave size from the surface wind setting, times the planet's own (before the sliders below)."));
 
             g.Add(Slider("Wave height ×", s.WaterWaveHeight, null, 0, 5, true, "Visible wave height, times the planet's own. Instant."));

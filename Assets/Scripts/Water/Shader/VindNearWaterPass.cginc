@@ -514,29 +514,221 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
         return VindNoise(float3(q, seed)) * 0.57 + VindNoise(float3(q * 2.03, seed + 17)) * 0.29 + VindNoise(float3(q * 4.1, seed + 34)) * 0.14;
     }
 
+    // As VindFbm2, changing with time t (noise-lattice units) with its own timing per place: time runs along the noise's
+    // third axis, where the noise stands still at every lattice layer, so with one clock for the whole sea every whitecap
+    // faded in and out at once (user). phase shifts that clock from place to place; the layers run at their own rates
+    // from fractional offsets, so they never stall together. Same spread as VindFbm2 (the cap levels rely on it).
+    float VindFbm2Timed(float2 q, float seed, float t, float phase)
+    {
+        return VindNoise(float3(q, seed + t + phase)) * 0.57 + VindNoise(float3(q * 2.03, seed + 17.37 + 1.31 * t + 0.7 * phase)) * 0.29
+             + VindNoise(float3(q * 4.1, seed + 34.71 + 1.73 * t + 1.3 * phase)) * 0.14;
+    }
+
+    // VindFbm2Timed without its finest layer (two lookups less), for whitecap patterns enlarged far away; mean 0.43 and
+    // spread 0.112 (against 0.5 / 0.116): (x - 0.43) / 0.116 matches (VindFbm2Timed - 0.5) / 0.12 in its upper tail.
+    float VindFbm2TimedCoarse(float2 q, float seed, float t, float phase)
+    {
+        return VindNoise(float3(q, seed + t + phase)) * 0.57 + VindNoise(float3(q * 2.03, seed + 17.37 + 1.31 * t + 0.7 * phase)) * 0.29;
+    }
+
+    // Three random numbers 0..1 for an integer cell (pcg3d; no repeat, unlike the 64^3 noise texture).
+    float3 VindHash(float3 p)
+    {
+        uint3 v = asuint((int3)p) * 1664525u + 1013904223u;
+        v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+        v ^= v >> 16u;
+        v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+        return float3(v) * (1.0 / 4294967296.0);
+    }
+
+    // Level a unit-spread normal value passes with probability `share` (normal quantile, Abramowitz-Stegun 26.2.23).
+    float VindLevel(float share)
+    {
+        float t = sqrt(-2 * log(clamp(share, 1e-4, 0.5)));
+        return t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t);
+    }
+
     float2 VindTurn(float2 v, float a)
     {
         float c = cos(a), s = sin(a);
         return float2(c * v.x - s * v.y, s * v.x + c * v.y);
     }
 
-    // One wind tile, sampled twice: as it is and turned 26 degrees at 1.37x the size, mixed by slow noise, so the tile repeat
-    // does not show (user: "the pattern is too repetitive"). The turned sample's sideways vector is turned back.
-    float3 VindWindTile(sampler2D tex, float2 xy, float len, float mixer)
+    #ifdef VIND_SURF_PREVIEW
+        #include "Assets/VindTests/Editor/SurfDesigns.cginc"   // editor-only surf previews (VindTests)
+    #endif
+
+    // Whitecaps smaller than a pixel (beyond the caps' 50 m limit): each pixel shows the white of the caps that fall inside its
+    // patch of sea, a random count for that patch (Poisson, mean = cover x area / one cap's area), as a multiplier on their
+    // average white (mean 1). Few caps per pixel: some pixels bright, many none; many caps: it calms to the even average.
+    // Patches fixed on the sea at the pixel's size (two power-of-two sizes blended), so it does not crawl as the camera moves
+    // (user, 101: whitecaps should continue much further, as scattered brighter pixels).
+    float VindHash(float2 p, float s)
     {
-        float3 a = tex2Dlod(tex, float4(xy / len, 0, 0)).xyz;
-        float3 b = tex2Dlod(tex, float4(VindTurn(xy, -0.45) / (1.37 * len) + 0.31, 0, 0)).xyz;
-        b.xz = VindTurn(b.xz, 0.45);
+        float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973) + s * 0.1);
+        q += dot(q, q.yzx + 33.33);
+        return frac((q.x + q.y) * q.z);
+    }
+
+    float VindCapSpeckle(float2 xy, float footprint, float cover, float capArea)
+    {
+        float level = max(log2(footprint / 16), 0), l0 = floor(level), b = level - l0;
+        float m = 0;
+        [unroll] for (int k = 0; k < 2; k++)
+        {
+            float cell = 16 * exp2(l0 + k);
+            float2 c = floor(xy / cell);
+            float lambda = max(cover * cell * cell / max(capArea, 1), 1e-4);
+            float u = VindHash(c, 7.1 + l0 + k), u2 = VindHash(c + 31.7, 3.3 + l0 + k);
+            float x;
+            [branch] if (lambda < 8)
+            {
+                // Poisson by inverse transform (at most 24 steps).
+                float p = exp(-lambda), f = p;
+                x = 0;
+                [loop] for (int i = 0; i < 24 && u > f; i++)
+                {
+                    x += 1;
+                    p *= lambda / x;
+                    f += p;
+                }
+            }
+            else
+            {
+                x = max(0, lambda + sqrt(lambda) * sqrt(-2 * log(max(u, 1e-6))) * cos(6.2831853 * u2));
+            }
+
+            m += (k == 0 ? 1 - b : b) * x / lambda;
+        }
+
+        return m;
+    }
+
+    // One wind tile, sampled twice: as it is and turned VIND_COPY_TURN at 1.37x the size, mixed by slow noise (VindTileMixer)
+    // and shifted per patch (VindTileWarp), so the tile repeat does not show (user: "the pattern is too repetitive"). The turned sample's sideways vector is turned back.
+    // Leftover waves of the open ocean (NearWaves.WaveMinWind / WaveWind): the waves' wind here, sqrt(real^2 + least^2) with
+    // the least 1.5 m/s near coasts, 2.5 m/s from ~8 km out (distance to land from the coast map near shore, else the land
+    // map), against the wind the live waves were made for: the wind waves' height x this^2, their slopes x sqrt(this); never
+    // above 1 (nothing added on top).
+    float VindLeftover(float2 xy)
+    {
+        [branch] if (_VindBench.z > 0.5)
+        {
+            return 1;
+        }
+
+        float km = 1e4;
+        float2 l = (xy - _VindLandOrigin.xy) / max(_VindLandOrigin.z, 1);
+        [branch] if (_VindLandOrigin.z > 0 && all(l > 0) && all(l < 1))
+        {
+            km = tex2Dlod(_VindLandMask, float4(l, 0, 0)).b;
+        }
+
+        [branch] if (_VindCoast.w > 0.5)
+        {
+            float2 cuv = (xy - _VindCoast.xy) / _VindCoast.z;
+            float wMap = saturate(min(min(cuv.x, 1 - cuv.x), min(cuv.y, 1 - cuv.y)) / 0.08);
+            km = min(km, lerp(1e4, tex2Dlod(_VindCoastFetch, float4(cuv, 0, 0)).a, wMap));
+        }
+
+        km = _VindBlotchTest == 5 ? 1e4 : km;   // TEMPORARY Blotch test
+        float least = lerp(_VindMinWave.z, _VindMinWave.w, smoothstep(VIND_OFFSHORE_START, VIND_OFFSHORE_FULL, km));
+        float u = sqrt(_VindMinWave.x * _VindMinWave.x + least * least);
+        return saturate(u / max(_VindMinWave.y, 0.1));
+    }
+
+    // Each tile's repeat broken up (user, 91: both copies showed as two square grids crossing): a slow offset of up to half a
+    // tile, varying over ~4 tiles, so the grid's lines no longer run straight across the view (as the far wave texture's).
+    float2 VindTileWarp(float2 xy, float len)
+    {
+        float2 c = xy / (4 * len);
+        return float2(VindNoise(float3(c, 17.3)), VindNoise(float3(c + 5.3, 29.1))) - 0.5;
+    }
+
+    // Which copy shows (0 = as is, 1 = turned). Moderately steep: 0.4-0.6 (so the two grids rarely cross, user 91) gave the
+    // copies, the turned one 1.37x larger, clear outlines: rough and smooth patches a few hundred m across (user, 100); the
+    // per-patch offset (VindTileWarp) breaks the grids up anyway.
+    float VindTileMixer(float2 xy, float t)
+    {
+        return _VindBlotchTest == 2 ? 0 : smoothstep(0.32, 0.68, VindNoise(float3(xy / 230, 5 + t / 400)));
+    }
+
+    // Toksvig slope variance of the two copies' mip-averaged normals, mixed with the weights their slopes are mixed with.
+    float VindCopyVar(float3 a, float3 b, float mixer)
+    {
+        float la = clamp(length(a), 0.2, 1), lb = clamp(length(b), 0.2, 1);
+        float wa = (1 - mixer) * (1 - mixer), wb = mixer * mixer;
+        return (wa * (1 - la) / la + wb * (1 - lb) / lb) / (wa + wb);
+    }
+
+    float3 VindWindTile(Texture2D tex, Texture2D texB, float2 xy, float len, float mixer, float2 warp)
+    {
+        float3 a = tex.SampleLevel(sampler_linear_repeat, xy / len + warp, 0).xyz;
+        float3 b = texB.SampleLevel(sampler_linear_repeat, VindTurn(xy, -VIND_COPY_TURN) / (1.37 * len) + 0.31 + warp.yx, 0).xyz;
+        b.xz = VindTurn(b.xz, VIND_COPY_TURN);
         return (a * (1 - mixer) + b * mixer) / sqrt((1 - mixer) * (1 - mixer) + mixer * mixer);
     }
 
-    // Vind's wave displacement at a world point, world metres. windHeight: the wind waves' height alone (crest foam).
-    float3 VindDisplacement(float3 worldPos, out float windHeight)
+    // A tile's lasting foam map sampled as VindWindTile samples the tile (both copies, same offset and mix), so the foam sits
+    // where those waves' crests broke.
+    // Returned as (lasting, now); lasting 0.5 at level (the lace's share above it).
+    // Smooth (cubic B-spline, 4 bilinear lookups) where a texel covers several pixels: plain bilinear showed the map's texels
+    // as blurry squares near the camera (user, 95 / 96).
+    float2 VindFoamRead(Texture2D tex, float2 uv, float size, bool smooth)
+    {
+        [branch] if (!smooth)
+        {
+            return tex.SampleLevel(sampler_linear_repeat, uv, 0).rg;
+        }
+
+        float2 x = uv * size - 0.5, i = floor(x), f = x - i, f2 = f * f, f3 = f2 * f;
+        float2 w0 = (1 - 3 * f + 3 * f2 - f3) / 6, w1 = (4 - 6 * f2 + 3 * f3) / 6, w2 = (1 + 3 * f + 3 * f2 - 3 * f3) / 6, w3 = f3 / 6;
+        float2 g0 = w0 + w1, g1 = w2 + w3;
+        float2 h0 = (i - 0.5 + w1 / g0) / size, h1 = (i + 1.5 + w3 / g1) / size;
+        return g0.y * (g0.x * tex.SampleLevel(sampler_linear_repeat, h0, 0).rg + g1.x * tex.SampleLevel(sampler_linear_repeat, float2(h1.x, h0.y), 0).rg)
+             + g1.y * (g0.x * tex.SampleLevel(sampler_linear_repeat, float2(h0.x, h1.y), 0).rg + g1.x * tex.SampleLevel(sampler_linear_repeat, h1, 0).rg);
+    }
+
+    float2 VindFoamTile(Texture2D tex, Texture2D texB, float2 xy, float len, float mixer, float2 warp, float level, float size, bool smooth)
+    {
+        float2 a = VindFoamRead(tex, xy / len + warp, size, smooth);
+        float2 b = VindFoamRead(texB, VindTurn(xy, -VIND_COPY_TURN) / (1.37 * len) + 0.31 + warp.yx, (_VindCopyRes > 0 ? _VindCopyRes : 1) * size, smooth);   // the copy's maps are half size (or the tile's own)
+        float2 f = lerp(a, b, mixer);
+        return float2(saturate(0.5 * f.x / max(level, 0.02)), f.y);
+    }
+
+    // Vind's wave displacement at a world point, world metres, and the displaced points 1 m east / north of it (pe, pn),
+    // for the surface normal. One pass: the wind tiles are sampled at all three points, the swell's noise (bends, sets:
+    // scales of hundreds of m) once, its phase moved on analytically; three full calls made the vertex stage most of the
+    // 3D water's cost near the camera (WaterBench: ~4 of 7 ms at 2 m).
+    #ifdef VIND_PROBE
+        float4 _ProbeParts;   // VindWaveProbe.shader (boat physics, BoatWaves.cs): x wind waves, y swell (1 = in)
+    #endif
+
+    float3 VindDisplacement(float3 worldPos, out float3 pe, out float3 pn)
     {
         float2 xy = mul(_VindWorldToAnchor, float4(worldPos, 1)).xy;
         float T = _VindSwell.w;
-        float mixer = smoothstep(0.3, 0.7, VindNoise(float3(xy / 230, 5, T / 400)));
-        float3 wind = VindWindTile(_VindDisp0, xy, _VindLen.x, mixer) + VindWindTile(_VindDisp1, xy, _VindLen.y, mixer);   // (east, height, north)
+        float mixer = VindTileMixer(xy, T);
+        float2 warpM = VindTileWarp(xy, _VindLen.y);   // shared by the points 1 m apart (it changes over ~4 tiles)
+        float3 wind = VindWindTile(_VindDisp1, _VindDisp1B, xy, _VindLen.y, mixer, warpM);   // (east, height, north)
+        float3 windE = VindWindTile(_VindDisp1, _VindDisp1B, xy + float2(1, 0), _VindLen.y, mixer, warpM);
+        float3 windN = VindWindTile(_VindDisp1, _VindDisp1B, xy + float2(0, 1), _VindLen.y, mixer, warpM);
+        float medOn = _VindBlotchTest == 3 ? 0 : 1;   // TEMPORARY Blotch test
+        wind *= medOn; windE *= medOn; windN *= medOn;
+        // The fine tile moves the mesh only out to the Water quality's reach (beyond it, shading only: its waves are a few
+        // pixels high there); its six lookups are skipped further out.
+        float fineW = 1 - smoothstep(0.6 * _VindQuality.y, _VindQuality.y, distance(worldPos, _WorldSpaceCameraPos));
+        #ifdef VIND_PROBE
+            fineW = 1;   // boats feel the real sea, wherever the camera is
+        #endif
+        [branch] if (fineW > 0.001)
+        {
+            float2 warpF = VindTileWarp(xy, _VindLen.x);
+            wind += fineW * VindWindTile(_VindDisp0, _VindDisp0B, xy, _VindLen.x, mixer, warpF);
+            windE += fineW * VindWindTile(_VindDisp0, _VindDisp0B, xy + float2(1, 0), _VindLen.x, mixer, warpF);
+            windN += fineW * VindWindTile(_VindDisp0, _VindDisp0B, xy + float2(0, 1), _VindLen.x, mixer, warpF);
+        }
 
         // Lee and fetch like the sea layer's wind sea, swell shadow behind land; swell delay (coast bending) from the coast map.
         float windScale = 1, swellScale = 1, D = 0;
@@ -547,15 +739,22 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             float wMap = saturate(min(min(cuv.x, 1 - cuv.x), min(cuv.y, 1 - cuv.y)) / 0.08);
             float2 f = tex2Dlod(_VindCoastFetch, float4(cuv, 0, 0)).rg * 1000;
             float fetch = lerp(1e9, f.x, wMap), shelter = lerp(1e9, f.y, wMap);
-            windScale = sqrt(saturate(fetch / max(_VindLee.x, 1))) * smoothstep(50, 400, fetch);
+            windScale = _VindBlotchTest == 6 ? 1 : sqrt(saturate(fetch / max(_VindLee.x, 1))) * smoothstep(50, 400, fetch);   // TEMPORARY Blotch test
             swellScale = 0.35 + 0.65 * smoothstep(150, max(_VindLee.y, 200), shelter);
             float4 cm = tex2Dlod(_VindCoastMap, float4(cuv, 0, 0));
             D = cm.y * wMap * _VindSea.z;
             gD = cm.zw * wMap * _VindSea.z;
         }
 
+        float leftover = VindLeftover(xy);
+        windScale *= leftover * leftover;
+        #ifdef VIND_PROBE
+            windScale *= _ProbeParts.x;
+            swellScale *= _ProbeParts.y;
+        #endif
         float3 d = float3(wind.x * _VindLen.z, wind.y, wind.z * _VindLen.z) * windScale;
-        windHeight = d.y;
+        float3 dE = float3(windE.x * _VindLen.z, windE.y, windE.z * _VindLen.z) * windScale;
+        float3 dN = float3(windN.x * _VindLen.z, windN.y, windN.z * _VindLen.z) * windScale;
 
         // Swell: the sea layer's three swell trains (WaveSet, swell branch) with the same phase - crest speed, bends, slow
         // curves, sets - as height a sin(phase) (the layer shades their slope a cos(phase)), Gerstner sideways shift on top.
@@ -643,25 +842,34 @@ v2f vert(vertInput v)
         float3 samplePos = GetSamplePos(OUT.worldPosition.xyz);
         float waveOffset = GetWaveOffset(samplePos, waveReduction) * waveAmplitudeScale;
 
-        // Vind's waves near the camera, Juno's sine waves faded in towards the edge of the swapped tiles (no seam there).
-        float vindW = _VindFade.z * (1 - smoothstep(_VindFade.x, _VindFade.y, distToVertex)) * waterDepthReduction;
-        waveOffset *= 1 - vindW;
+        // Vind's waves near the camera. Juno's sine waves are off on every Vind tile (all sea tiles while 3D waves are on):
+        // they shaded far tiles with their own stripes, a hard edge where the swap ended (user). Beyond the 3D waves the sea
+        // layer's swell lines and wind sea continue the same pattern.
+        // In the shallows the waves stay up until the depth limits them (a wave breaks at about 0.8 x the depth; _VindSurf.y =
+        // the breaking height, swell and wind waves), not faded out below 20 m depth like Juno's (user: "the waves settle
+        // down near the shore"). Down to 0 at the waterline.
+        float depthLimit = saturate(0.8 * waterDepth / max(_VindSurf.y, 0.2)) * saturate(waterDepth / 0.3);
+        float vindW = _VindFade.z * (1 - smoothstep(_VindFade.x, _VindFade.y, distToVertex)) * depthLimit;
+        waveOffset *= _VindFade.z > 0.5 ? 0 : 1;
         v.vertex += float4(normalize(v.normal) * waveOffset, 0);
+        float2 vindShift = 0;   // sideways movement, m (east, north): the fragment reads the detail at the resting point
         [branch] if (vindW > 0.001)
         {
             // Normal of the displaced surface from two neighbours 1 m east and north (lighting and normal maps follow the waves).
             float3 p0 = OUT.worldPosition.xyz;
-            float3 d0 = VindDisplacement(p0) * vindW;
-            float3 pe = p0 + _VindEast.xyz, pn = p0 + _VindNorth.xyz;
-            float3 de = VindDisplacement(pe) * vindW, dn = VindDisplacement(pn) * vindW;
-            float3 nrm = normalize(cross((pe + de) - (p0 + d0), (pn + dn) - (p0 + d0)));
+            float3 pe, pn;
+            float3 d0 = VindDisplacement(p0, pe, pn) * vindW;
+            pe = lerp(p0 + _VindEast.xyz, pe, vindW);
+            pn = lerp(p0 + _VindNorth.xyz, pn, vindW);
+            float3 nrm = normalize(cross(pe - (p0 + d0), pn - (p0 + d0)));
             nrm *= sign(dot(nrm, OUT.worldNormal));
-            OUT.worldNormal = normalize(lerp(OUT.worldNormal, nrm, vindW));
+            OUT.worldNormal = normalize(lerp(OUT.worldNormal, nrm, _VindBlotchTest == 4 ? 0 : vindW));   // TEMPORARY Blotch test
             float3 bitangentGen = float3(1, 0, TangentEpsilon * (sign(1 - abs(OUT.worldNormal.x) - TangentEpsilon) - 1));
             OUT.bitangentDir = float4(normalize(cross(OUT.worldNormal, bitangentGen)), 0);
             OUT.tangentDir = float4(normalize(cross(OUT.worldNormal, OUT.bitangentDir)), 0);
             v.vertex.xyz += mul((float3x3)unity_WorldToObject, d0);
             waveOffset += dot(d0, _VindUp.xyz);   // for the water depth below (shallows / foam)
+            vindShift = float2(dot(d0, _VindEast.xyz), dot(d0, _VindNorth.xyz));
         }
 
         // AdjustWaveNormals(waveOffset, waveReduction, OUT.worldPosition.xyz, samplePos, OUT.worldNormal, OUT.bitangentDir, OUT.tangentDir);

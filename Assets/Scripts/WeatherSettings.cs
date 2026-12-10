@@ -164,22 +164,29 @@ namespace Weather
         /// <summary>Live waves (test): slope strength, % of the real sea's (100 = the look the user approved in the first test).</summary>
         public StoredInt LiveStrength { get; } = new StoredInt("LiveStrength", 100, 5, 200);
 
+        /// <summary>Test switch "Calm sea look": slower wind waves and softened short ripples in calm (LiveWaves.WaveSpeed / Calm); off = true speed, full ripples.</summary>
+        public StoredInt RippleFade { get; } = new StoredInt("RippleFade", 1, 0, 1);
+
+        /// <summary>Test switch: the turned tile copy's own correctly timed maps (LiveWaves.CopyOn, +0.37 ms); off = not made, the copy runs 17 % fast.</summary>
+        public StoredInt CopyTiming { get; } = new StoredInt("CopyTiming", 1, 0, 1);
+        public StoredInt BlotchTest { get; } = new StoredInt("BlotchTest", 0, 0, 6);   // TEMPORARY Blotch test (dev)
+
         /// <summary>Live waves (test): tile size, % (bigger = larger waves on the water).</summary>
         public StoredInt LiveSize { get; } = new StoredInt("LiveSize2", 100, 5, 400);
 
         public StoredInt JunoRipples { get; } = new StoredInt("JunoRipples", 0, 0, 2);
 
-        /// <summary>Swell from distant storms (Wind panel): below 0 Auto (from the surface wind), 0 none, 1 moderate, 3 heavy.</summary>
+        /// <summary>Swell from distant storms (Wind panel): below 0 Auto (calm-ocean default), 0 none, 1 moderate, 3 heavy.</summary>
         public StoredFloat SwellHeight { get; } = new StoredFloat("SwellHeight2", -0.1f, -0.1f, 3);
 
-        /// <summary>Swell crest spacing, m (Wind panel): below 60 Auto (from the surface wind), 60 short, 150 typical, 400 long.</summary>
+        /// <summary>Swell crest spacing, m (Wind panel): below 60 Auto (calm-ocean default), 60 short, 150 typical, 400 long.</summary>
         public StoredFloat SwellLength { get; } = new StoredFloat("SwellLength2", 50, 50, 400);
 
-        /// <summary>
-        /// Swell height in use (slider units, 1.5 m each). Auto: ~70 % of a fully developed sea at the surface wind setting
-        /// (0.0246 U^2 m, Pierson-Moskowitz; swell arrives from storms in similar wind upstream), at least 0.6 ("Low", the
-        /// old swell from far storms that is always there), at most 3: 0.6 up to ~8 m/s, 1.15 at 10, 2.6 at 15, 3 from 17.
-        /// </summary>
+        /// <summary>Calm-ocean swell for Auto: 0.8 slider units (1.2 m), 170 m (~10 s). No wind input: swell comes from far storms,
+        /// not the local wind (user); regional / storm swell from Volken is not linked yet.</summary>
+        public const float AutoSwellHeight = 0.8f, AutoSwellLength = 170;
+
+        /// <summary>Swell height in use (slider units, 1.5 m each); Auto: <see cref="AutoSwellHeight"/>.</summary>
         public float SwellHeightNow
         {
             get
