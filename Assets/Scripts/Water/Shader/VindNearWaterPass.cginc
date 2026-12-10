@@ -864,32 +864,378 @@ half4 frag(v2f INPUT) : SV_Target
 
     #if WAVES
         // Fine wind-wave detail on the moving surface (live-wave fine tile, anchor frame), so sky and sun reflections show the
-        // small waves (user: 3D waves hard to see, compare SFS2). Full out to the end of the wave fade, gone ~0.8 km later,
-        // where the sea layer's own wind-sea shading is back.
-        float2 vindAnchor = mul(_VindWorldToAnchor, float4(INPUT.worldPosition.xyz, 1)).xy;
-        float2 vindXY = vindAnchor / _VindLen.x;
-        float2 vindXY2 = VindTurn(vindAnchor, -0.45) / (1.37 * _VindLen.x) + 0.31;
-        float2 vindDX = ddx(vindXY), vindDY = ddy(vindXY), vindDX2 = ddx(vindXY2), vindDY2 = ddy(vindXY2);
+        // small waves (user: 3D waves hard to see, compare SFS2). At all distances; further out the far wave texture below.
+        // At the point's resting position, where its 3D height was read: read at the moved position, each tessellated
+        // triangle stretched the detail differently, straight seams and squares at its edges (user, 111-113).
+        float2 vindAnchor = mul(_VindWorldToAnchor, float4(INPUT.worldPosition.xyz, 1)).xy - float2(INPUT.tangentDir.w, INPUT.bitangentDir.w) * (_VindFade.z > 0.5);
+        float2 vindWarpF = VindTileWarp(vindAnchor, _VindLen.x), vindWarpM = VindTileWarp(vindAnchor, _VindLen.y);   // as VindWindTile
+        float2 vindXY = vindAnchor / _VindLen.x + vindWarpF;
+        float2 vindXY2 = VindTurn(vindAnchor, -VIND_COPY_TURN) / (1.37 * _VindLen.x) + 0.31 + vindWarpF.yx;
+        // Medium tile exactly as the 3D height samples it (VindWindTile): a copy turned 40 degrees moved the mid-distance sea
+        // off the wind, to the other side of straight ahead (user video: up-right near, up-left halfway).
+        float2 vindXYm = vindAnchor / _VindLen.y + vindWarpM;
+        float2 vindXYm2 = VindTurn(vindAnchor, -VIND_COPY_TURN) / (1.37 * _VindLen.y) + 0.31 + vindWarpM.yx;
+        float2 vindDX = ddx(vindXY), vindDY = ddy(vindXY), vindDX2 = ddx(vindXY2), vindDY2 = ddy(vindXY2), vindDXm = ddx(vindXYm), vindDYm = ddy(vindXYm);
+        float2 vindDXm2 = ddx(vindXYm2), vindDYm2 = ddy(vindXYm2);
+        float2 vindXYs = vindAnchor / max(_VindSmall.x, 0.01) + 0.53 + 2.3 * vindWarpF;
+        float2 vindDXs = ddx(vindXYs), vindDYs = ddy(vindXYs);
         float vindFoam = 0;
+        float vindCapCore = 0;   // bright-cap part of vindFoam (its shading, below)
+        float vindVar = 0;   // slope variance the drawn normals cannot show (lost in mip levels; Juno's ripples' stand-in)
         [branch] if (_VindFade.z > 0.5)
         {
-            float detailFade = (1 - smoothstep(_VindFade.y, _VindFade.y + 800, pixelDist)) * _VindDetail;
-            float mixer = smoothstep(0.3, 0.7, VindNoise(float3(vindAnchor / 230, 5, _VindSwell.w / 400)));
-            float3 c1 = tex2Dgrad(_VindNorm0, vindXY, vindDX, vindDY).agb * 2 - 1;
-            float3 c2 = tex2Dgrad(_VindNorm0, vindXY2, vindDX2, vindDY2).agb * 2 - 1;
-            float2 s1 = -c1.xy / max(c1.z, 0.3), s2 = VindTurn(-c2.xy / max(c2.z, 0.3), 0.45);
-            float2 sl = (s1 * (1 - mixer) + s2 * mixer) / sqrt((1 - mixer) * (1 - mixer) + mixer * mixer) * detailFade;
-            INPUT.worldNormal = normalize(INPUT.worldNormal - _VindEast.xyz * sl.x - _VindNorth.xyz * sl.y);
-
-            // Whitecaps on the real crests (user: flat whitecap specks looked silly on 3D waves): where the wind waves are high,
-            // broken into small flecks that move with the crest, faded out with the waves.
-            [branch] if (_VindFoam.x > 0.001 && pixelDist < _VindFade.y)
+            float detailFade = (1 - junoW) * _VindDetail;
+            // Like the sea layer's wind sea: weaker in the lee / at short fetch (coast map), and in broad patches, so the
+            // fine tile does not print the same everywhere (user: "clear pattern").
+            float lee = 1;
+            [branch] if (_VindCoast.w > 0.5)
             {
-                // Wind-wave height only (four look-ups; the swell part is not needed here).
-                float hW = VindWindTile(_VindDisp0, vindAnchor, _VindLen.x, mixer).y + VindWindTile(_VindDisp1, vindAnchor, _VindLen.y, mixer).y;
-                float crest = smoothstep(0.45, 0.9, hW / max(_VindFoam.y, 0.05));
-                float fleck = smoothstep(0.45, 0.7, VindFbm2(vindAnchor / 1.7, 61 + _VindSwell.w * 0.5));
-                vindFoam = crest * lerp(0.4, 1, fleck) * _VindFoam.x * (1 - smoothstep(_VindFade.x, _VindFade.y, pixelDist));
+                float2 cuv = (vindAnchor - _VindCoast.xy) / _VindCoast.z;
+                float wMap = saturate(min(min(cuv.x, 1 - cuv.x), min(cuv.y, 1 - cuv.y)) / 0.08);
+                float fetch = lerp(1e9, tex2Dlod(_VindCoastFetch, float4(cuv, 0, 0)).r * 1000, wMap);
+                // At least 40 % and over a wider band from the shore: down to 15 % sheltered water turned mirror-like, a glossy
+                // silver area with a distinct edge against the rough sea (user, 100).
+                lee = max(sqrt(saturate(4 * fetch / max(_VindLee.x, 1))) * smoothstep(50, 800, fetch), 0.4);   // as the sea layer's look
+                lee = _VindBlotchTest == 6 ? 1 : lee;   // TEMPORARY Blotch test
+            }
+
+            // Broad patches: whitecap share +-20 %; the detail only +-7 % (+-20 % still read as contrasty rough and glossy
+            // areas at any wind, user 104; the fine tile's own repeat, which they hid, is gone, LiveWaves FineCut).
+            float patchN = _VindBlotchTest == 1 ? 0.5 : VindFbm2(VindTurn(vindAnchor, 0.3) / 450, 83 + _VindSwell.w / 1500);   // TEMPORARY Blotch test
+            float patches = 0.8 + 0.4 * patchN, detailPatches = 0.93 + 0.14 * patchN;
+            float mixer = VindTileMixer(vindAnchor, _VindSwell.w);
+            float3 c1 = _VindNorm0.SampleGrad(sampler_VindNorm0, vindXY, vindDX, vindDY).agb * 2 - 1;
+            float3 c2 = _VindNorm0B.SampleGrad(sampler_VindNorm0, vindXY2, vindDX2, vindDY2).agb * 2 - 1;
+            float2 s1 = -c1.xy / max(c1.z, 0.3), s2 = VindTurn(-c2.xy / max(c2.z, 0.3), VIND_COPY_TURN);
+            float2 sl = (s1 * (1 - mixer) + s2 * mixer) / sqrt((1 - mixer) * (1 - mixer) + mixer * mixer);
+            // Small tile (user, 92: very fine detail): the ripples shorter than the fine tile's ~4 texels, faded out while a
+            // pixel covers 1-16 of its texels (~6-25 m from sea level; over 1-4 its end showed as a border, user 123).
+            float wSmall = _VindSmall.x > 0 ? 1 - smoothstep(1.0 / 256, 16.0 / 256, length(vindDXs) + length(vindDYs)) : 0;
+            [branch] if (wSmall > 0.001)
+            {
+                float3 cs = _VindNorm2.SampleGrad(sampler_VindNorm0, vindXYs, vindDXs, vindDYs).agb * 2 - 1;
+                sl += wSmall * (-cs.xy / max(cs.z, 0.3));
+            }
+            // Medium tile where the 3D waves fade (nearer, the moving surface itself shows it): longer, uneven waves on top.
+            float wMed = _VindBlotchTest == 3 ? 0 : smoothstep(_VindFade.x, _VindFade.y, pixelDist);   // TEMPORARY Blotch test
+            float3 cm = 0;
+            [branch] if (wMed > 0.001)
+            {
+                float3 cmA = _VindNorm1.SampleGrad(sampler_VindNorm0, vindXYm, vindDXm, vindDYm).agb * 2 - 1;
+                float3 cmB = _VindNorm1B.SampleGrad(sampler_VindNorm0, vindXYm2, vindDXm2, vindDYm2).agb * 2 - 1;
+                float2 smA = -cmA.xy / max(cmA.z, 0.3), smB = VindTurn(-cmB.xy / max(cmB.z, 0.3), VIND_COPY_TURN);
+                sl += wMed * (smA * (1 - mixer) + smB * mixer) / sqrt((1 - mixer) * (1 - mixer) + mixer * mixer);
+                cm = float3(VindCopyVar(cmA, cmB, 0.5), 0, 0);
+            }
+            // No far wave texture any more: it drew the fine tile again at 2^n its size so its texels stayed about a pixel, so
+            // the sea kept the same grain at every height and changed kind partway down (user, zoom video). Far away the real
+            // tiles (500 m and 40 m) and the swell show at their real size and, once below a pixel, widen the glare (vindVar).
+            float leftoverSlope = sqrt(VindLeftover(vindAnchor));   // calmer towards coasts when the spectrum is for offshore
+            float strength = detailFade * lee * detailPatches * leftoverSlope;
+            sl *= strength;
+            // The detail tilts the sky reflection too (balanced Fresnel, ApplyWaterEffects: light and dark faces averaging to
+            // flat water), so the wind sea shows from altitude with the sun behind (user, 75).
+            INPUT.worldNormal = normalize(INPUT.worldNormal - _VindEast.xyz * sl.x - _VindNorth.xyz * sl.y);
+            // Steep crest fronts and their back sides: a normal facing away from the camera reflected the sea below and drew
+            // black lines along the crests; bent just far enough to face it (at least ~3 degrees).
+            // Not from below the surface (camera under water): there every normal faces away and the bend flipped them all.
+            #if !UNDERWATER
+                float vindNV = dot(INPUT.worldNormal, -pixelDir);
+                INPUT.worldNormal = vindNV < 0.05 ? normalize(INPUT.worldNormal - pixelDir * (0.05 - vindNV)) : INPUT.worldNormal;
+            #endif
+            // Reflection / refraction distortion from the fine detail only, at half strength (Juno takes it from its ripples;
+            // without it the reflections were mirror-smooth: "glossy", user). With the 3D waves' whole tilt the craft's mirror
+            // image was smeared, too big and pushed away (user, 102).
+            float3 detailTilt = -(_VindEast.xyz * sl.x + _VindNorth.xyz * sl.y);
+            tangentSpaceWaveNormal = normalize(float3(tangentSpaceWaveNormal.xy / max(tangentSpaceWaveNormal.z, 0.1) + 0.5 * float2(dot(detailTilt, INPUT.tangentDir.xyz), dot(detailTilt, INPUT.bitangentDir.xyz)), 1));
+            // Toksvig: an averaged (mip) normal is shorter the more the slopes varied inside the pixel; that variance goes to
+            // the sun glint's roughness instead of being lost (far away the averaged detail was a flat mirror).
+            // Without the patch pattern: it may vary the drawn detail and sparkle, not the far sea's brightness (blotches, user 67).
+            // Per copy, weighted as their slopes are mixed: the length of both copies' normals averaged together counted
+            // their difference as roughness, so the mix areas glared wider (rough patches with outlines, user 100 / 104).
+            // Both copies even (0.5), not the mix: the 1.37x copy keeps more slope per pixel, so weighted by the 230 m mix the
+            // sheen followed it, soft light and dark regions over identical ripples on calm sea (user 305 / 306).
+            float evenStrength = detailFade * lee * leftoverSlope;
+            vindVar = min((VindCopyVar(c1, c2, 0.5) + wMed * cm.x) * evenStrength * evenStrength, 0.06);
+            float rippleTilt = 0.3 * junoRippleStrength * _VindRipple * (1 - junoW);   // rms slope of Juno's switched-off ripples
+            vindVar += 0.5 * rippleTilt * rippleTilt;
+
+            // Whitecaps and surf on the real surface at every distance (user: every effect on the waves, not the floating layer;
+            // the layer skips both on tiles drawn here, WhitecapLayer.DrawWater).
+            float capPixel = (length(vindDX) + length(vindDY)) * _VindLen.x;   // m per pixel
+            float capFoot = length(abs(ddx(vindAnchor)) + abs(ddy(vindAnchor)));   // m of sea per pixel (as the sea layer's)
+            float2 windDir = float2(cos(_VindFoam.z), sin(_VindFoam.z));
+            float2 q = float2(dot(vindAnchor, windDir), dot(vindAnchor, float2(-windDir.y, windDir.x)));   // along, across the wind
+            float hW = 0;          // wind-wave height, m (looked up only where needed)
+            bool hWDone = false;
+            [branch] if (_VindFoam.x > 0.001 && _VindCaps.x > 0.001)
+            {
+                // Share of the sea that is white: the sea layer's Monahan share (_VindFoam.x) x the broad patches. Monahan's
+                // share counts the bright breaking caps (about a third) and the faint foam they leave (the rest): all of it
+                // bright gave whole wave fronts as solid white sheets (user).
+                float share = clamp(_VindFoam.x * patches, 1e-4, 0.2);
+                float shareA = 0.35 * share, shareR = 0.65 * share;
+                float whiteNear = 0, capSheen = 0;
+                // Distant whitecaps slider as on the sea layer: dim, then gone, beyond its reach (100 % = to the horizon);
+                // worked out first so the far dots are skipped where they are gone.
+                float farLevel = max(log2(capPixel / (2.5 * _VindCaps.z)), 0);
+                float reachUp = max(_VindCaps.y - 0.6, 0);
+                float fadeEnd = 3.32 + 5 * _VindCaps.y + 10 * reachUp * reachUp;
+                float farDim = lerp(1, 0.4, smoothstep(fadeEnd - 3, fadeEnd - 1, farLevel)) * (1 - smoothstep(fadeEnd - 1, fadeEnd, farLevel));
+                farDim = lerp(farDim, 1, smoothstep(0.95, 1, _VindCaps.y));
+                // Past ~10 m of sea per pixel the caps stop growing and hand over, within one size step (to ~20 m), to an even
+                // lit brightening of the same white share (user, 89 / 90 from orbit: specks a few pixels wide stood for
+                // hundreds of metres and faded out in a band); its strength is the Distant whitecaps slider, no distance fade.
+                float capRaw = log2(max(capFoot, 1e-3) / 1.2);
+                // Over two size steps (9.6 -> 38 m per pixel; one step ended them in a band, user 101), at the caps' full average
+                // (the Distant whitecaps slider only lowers it below 70 %), as the sub-pixel speckle (VindCapSpeckle).
+                float sheenW = smoothstep(3, 5, capRaw);
+                [branch] if (_VindBench.y < 0.5 && sheenW > 0.001)
+                {
+                    float capArea = 1120 * _VindLen.x / 40;   // one cap at the 50 m limit (56 x 20 m at Live wave size 100 %)
+                    capSheen = sheenW * (0.9 * shareA + 0.3 * shareR) * saturate(_VindCaps.y / 0.7)
+                             * VindCapSpeckle(vindAnchor, capFoot, shareA + 0.33 * shareR, capArea);
+                }
+                [branch] if (_VindBench.y < 0.5 && sheenW < 0.999)
+                {
+                    // Bright caps in patches ~7 x 2.5 m on the high crests (wave height in standard deviations, lower in the
+                    // lee, plus patch noise, so a crest breaks in pieces, not along its whole length), and near the camera
+                    // faint torn lace ~1.5 x 0.25 m around them; each white where it passes the level that leaves its share
+                    // above it. The same look at every distance (user: the sea layer's far specks looked too different):
+                    // where a pixel covers more than ~1.2 m the patch pattern grows in power-of-two steps (two sizes blended,
+                    // each carrying its part of the share, as the sea layer's specks), so caps stay ~2-3 pixels, and the
+                    // lace's share goes into the caps (same white per area, no even grey sheen).
+                    float capLevel = clamp(capRaw, 0, 3.5);   // grows no further (~50 m caps)
+                    float l0 = floor(capLevel), lb = smoothstep(0.1, 0.9, capLevel - l0);
+                    float farCaps = saturate(capLevel);
+                    // The waves' height only while they are resolved (further out its lookups would alias).
+                    float hWt = 1 - smoothstep(0.5, 2, capLevel);
+                    float hN = 0;
+                    [branch] if (hWt > 0.001)
+                    {
+                        hW = _VindLen.w * VindWindTile(_VindDisp1, _VindDisp1B, vindAnchor, _VindLen.y, mixer, vindWarpM).y;   // medium tile only, scaled up to the whole height spread; half the lookups
+                        hWDone = true;
+                        hN = 4 * hW * lee / max(_VindFoam.y, 0.05) * hWt;
+                    }
+
+                    // Lasting foam from the wave simulation (user, 92) while the waves are resolved, in place of the faint lace:
+                    // a marbled patch that stays where a crest of the simulated waves broke and fades over a few seconds, so
+                    // foam trails behind the crests. Each tile's map covers the lace's share (two thirds of the whitecap share)
+                    // x its part of the wave height at 0.5 (LiveWaves.UpdateFoam); here the level moves with the local share
+                    // (patches, lee). Torn edges from a little noise. The bright caps stay the noise-placed ones below (the
+                    // simulated breaking alone left the near sea bare: its crests are those of the long waves only).
+                    float simW = _VindFoamSim.x * hWt;
+                    float whiteSim = 0;
+                    [branch] if (simW > 0.001)
+                    {
+                        float2 f = max(VindFoamTile(_VindFoam1, _VindFoam1B, vindAnchor, _VindLen.y, mixer, vindWarpM, _VindFoamSim.z, _VindFoamSim.w, _VindLen.y / _VindFoamSim.w > capPixel),
+                                       VindFoamTile(_VindFoam0, _VindFoam0B, vindAnchor, _VindLen.x, mixer, vindWarpF, _VindFoamSim.y, _VindSmall.y, _VindLen.x / _VindSmall.y > capPixel));
+                        float thr = saturate(1 - 0.5 * share / max(_VindFoam.x, 1e-4) * lee);
+                        float eF = 0.08 + 0.25 * saturate(capPixel / 2);
+                        float torn = 0.3 * (VindNoise(float3(q.x / 2.5, q.y / 0.9, 3 + _VindSwell.w * 0.8)) - 0.5);
+                        float lasting = smoothstep(thr - eF, thr + eF, f.x + torn);
+                        // Streaks along the wind, crisp near, their average (0.3) where a pixel covers them.
+                        float marble = lerp(smoothstep(0.42, 0.58, VindFbm2(float2(q.x / 9, q.y / 1.6), 37)), 0.5, saturate(capPixel / 1.5));
+                        whiteSim = lasting * lerp(0.05, 0.55, marble);
+                    }
+
+                    // Torn edges near the camera (fine noise; flat cut-out shapes, user 95 / 96), in the spread below.
+                    float tornW = saturate(1 - capPixel / 0.3);
+                    float tornC = 0;
+                    [branch] if (tornW > 0.001)
+                    {
+                        tornC = 0.35 * tornW * (VindNoise(float3(q.x / 1.1, q.y / 0.45, 11 + _VindSwell.w * 0.9)) - 0.5) / 0.18;
+                    }
+
+                    // Mostly on the high crests of the big waves, the patch noise breaking them up (evenly spread caps looked like
+                    // confetti from a few hundred m, user 94): height 0.75, noise 0.65 (was 0.6 / 0.8; 0.85 / 0.55 ran caps along
+                    // whole crests near the camera, as the solid white wave fronts the user disliked before).
+                    float spread = sqrt(0.5625 * hWt * hWt + 0.4225 + 0.1225 * tornW * tornW);
+                    // Wave size slider (fine tile 40 m at 100 %): patches grow with its square root, crests with it.
+                    float capScale = sqrt(_VindLen.x / 40);
+                    float shareCap = lerp(shareA, shareA + 0.33 * shareR, farCaps);   // + the lace's white (0.3 / 0.9 bright)
+                    float active = 0, body0 = 0, lace = 0;
+                    // Own timing per few cap groups (one lookup for both sizes).
+                    float capPhase0 = 3 * VindNoise(float3(float2(q.x / (7 * capScale), q.y / (2.5 * capScale)) * 0.23, 91.5));
+                    [unroll] for (int k = 0; k < 2; k++)
+                    {
+                        float wk = k == 0 ? 1 - lb : lb;
+                        [branch] if (wk > 0.001)
+                        {
+                            float capStep = exp2(l0 + k);
+                            float2 cq = float2(q.x / (7 * capScale * capStep), q.y / (2.5 * capScale * capStep)) + 5.3 * (l0 + k);
+                            // ~unit spread; enlarged far steps without the finest noise layer (it is below a pixel there)
+                            float clusterN = l0 + k < 0.5 ? (VindFbm2Timed(cq, 61, _VindSwell.w * 0.3, capPhase0) - 0.5) / 0.12
+                                                          : (VindFbm2TimedCoarse(cq, 61, _VindSwell.w * 0.3, capPhase0) - 0.43) / 0.116;
+                            float body = (0.75 * hN + 0.65 * clusterN + tornC) / spread;   // ~unit spread
+                            float e = 0.12 + 0.35 * saturate(capPixel / (2 * capStep));
+                            float levelK = VindLevel(shareCap * wk);
+                            active = max(active, smoothstep(levelK - e, levelK + e, body));
+                            body0 = k == 0 ? body : body0;
+                        }
+                    }
+
+                    // Lace near the camera again (the lasting foam alone left the caps bare, user 95 / 96), with a smaller share
+                    // where the lasting foam draws too (LiveWaves: it covers 40 % of the share, the lace the rest).
+                    float laceShare = shareR * lerp(1, 0.5, simW);
+                    [branch] if (farCaps < 0.999 && l0 < 0.5)
+                    {
+                        float speckN = 0;   // flecks: only where a pixel is small enough to show them
+                        [branch] if (capPixel < 0.3)
+                        {
+                            speckN = (VindNoise(float3(q.x / 1.5, q.y / 0.25, 7 + _VindSwell.w * 1.5 + 2 * capPhase0)) - 0.5) / 0.18;
+                        }
+
+                        float levelR = 1.17 * VindLevel(laceShare);   // body + 0.6 speck: spread 1.17
+                        float laceSharp = smoothstep(levelR, levelR + 0.3, body0 + 0.6 * speckN);
+                        float laceSoft = 2 * laceShare * saturate(0.5 + 0.35 * body0);
+                        lace = lerp(laceSharp, laceSoft, saturate(capPixel / 0.3)) * (1 - farCaps);
+                    }
+
+                    // Foamy inside near the camera (bubbly brightness), greyer at the rim (no flat paper cut-outs, user 95 / 96).
+                    float capTex = 1;
+                    [branch] if (tornW > 0.001 && active > 0.001)
+                    {
+                        capTex = lerp(1, lerp(0.7, 1, VindNoise(float3(q.x / 0.45, q.y / 0.22, 5 + _VindSwell.w * 1.3))), tornW) * lerp(0.75, 1, smoothstep(0.3, 0.9, active));
+                    }
+
+                    whiteNear = max(0.9 * active * capTex, max(0.3 * lace, whiteSim * (1 - farCaps) * simW)) * (1 - sheenW);
+                    vindCapCore = active * (1 - sheenW);
+                }
+
+                vindFoam = saturate((whiteNear * farDim + capSheen) * _VindCaps.x);
+                vindCapCore = max(vindCapCore, sheenW);   // the sheen already holds the lace's dimmer share
+            }
+
+            // Surf where the waves break at the coast (the sea layer's SurfFoam, kept in step with WhitecapsCommon.cginc), on the
+            // real crests of the main swell train (its phase as VindDisplacement's train 0) and on high wind-wave crests in the
+            // same band (user: surf from swell and wind waves). _VindSurf: x Surf slider, y surf height (m), z / w how much of
+            // it is swell / wind waves.
+            [branch] if (_VindSurf.x > 0.001 && _VindCoast.w > 0.5 && _VindSurf.y > 0.15 && _VindBench.w < 0.5)
+            {
+                float2 cuv = (vindAnchor - _VindCoast.xy) / _VindCoast.z;
+                float wN = saturate(min(min(cuv.x, 1 - cuv.x), min(cuv.y, 1 - cuv.y)) / 0.08);
+                float4 c = tex2Dlod(_VindCoastMap, float4(cuv, 0, 0));
+                float4 fetchRaw = tex2Dlod(_VindCoastFetch, float4(cuv, 0, 0));
+                float2 fetchM = lerp(1e9, fetchRaw.rg * 1000, wN);   // wind, swell fetch, m
+                // Bore lines only near land (~1.5-4 km): over shallow banks far out a big sea broke into stripes in open water
+                // (user, 78); there only the scattered breaking pieces and some churned foam stay.
+                float nearLand = 1 - smoothstep(1.5, 4, lerp(1e4, fetchRaw.a, wN));
+                float swellFetch = fetchM.y;
+                float dep = lerp(10000, c.x, wN);
+                float L = max(_VindSwell.y, 10);
+                float exposed = smoothstep(2 * L, 12 * L, swellFetch);   // swell arrives here (sheltered bays filled with white, user)
+                // Breaking height here, as the 3D waves' own: swell dimmed in its shadow, wind waves lower at short fetch (the
+                // offshore height of both put the surf far out in high seas, user). Breakers start at a depth of ~1.3 x it
+                // (scattered: only the bigger waves), the break line sits at ~0.75-1 x, and from ~1 x in to the waterline is the
+                // surf zone (the old band at 0.8-1.75 x the offshore height moved out to sea, leaving the beach clear, user).
+                float hSwell = _VindSurf.y * _VindSurf.z * (0.35 + 0.65 * smoothstep(150, max(_VindLee.y, 200), swellFetch));
+                float hWind = _VindSurf.y * _VindSurf.w * sqrt(saturate(fetchM.x / max(_VindLee.x, 1))) * smoothstep(50, 400, fetchM.x);
+                float hb = max(sqrt(hSwell * hSwell + hWind * hWind), 0.3);
+                float band = smoothstep(1.3 * hb, 1.0 * hb, dep) * smoothstep(0.55 * hb, 0.75 * hb, dep);
+                float edgeBand = band * exposed;
+                // The surf zone wherever either kind of wave arrives (wind waves need no swell exposure).
+                float arrives = saturate(1.5 * (hSwell * exposed + hWind) / hb);
+                float flatZone = smoothstep(1.05 * hb, 0.85 * hb, dep) * smoothstep(0.03, 0.2, dep) * arrives;   // up to the waterline
+                float surf = 0;
+                [branch] if (edgeBand + flatZone > 0.01)
+                {
+                    float chop = saturate(_VindSea.x);
+                    bool realistic = _VindSea.y > 0.5;
+                    float T = _VindSwell.w;
+                    float2 dir = float2(cos(_VindSwell.x), sin(_VindSwell.x));
+                    float2 p = realistic ? vindAnchor : vindAnchor - dir * (_VindSea.w / 0.9);
+                    float along = dot(p, dir), across = dot(p, float2(-dir.y, dir.x));
+                    float2 dl = normalize(dir + c.zw * wN * _VindSea.z + 1e-5);   // local wave direction, bent by the coast
+                    float acrossL = dot(p, float2(-dl.y, dl.x));                  // along the local crest
+                    float speed = 1.25 * sqrt(L);
+                    // Not wrapped (frac): the crest number must follow each crest (user: surf reset after each animation).
+                    float travel = realistic ? speed * T / L : 0;
+                    float groups = along - (realistic ? 0.5 * speed * T : 0);
+                    float bendScale = lerp(6, 4, chop);
+                    float bend = VindNoise(float3(groups / (bendScale * L), across / (bendScale * 1.6 * L), 40 + T / 900)) - 0.5;
+                    float far = 3 * (VindNoise(float3(VindTurn(float2(groups / (40 * L), across / (60 * L)), 0.2), 130 + T / 3000)) - 0.5);
+                    float pieceShift = chop > 0.01 ? 0.3 * chop * (VindNoise(float3(VindTurn(float2(groups / (3 * L), across / (7 * L)), 0.5), 69 + T / 600)) - 0.5) : 0;
+                    // The height is sin(phase) in VindDisplacement: its crest is a quarter wave before the cos crest.
+                    float cyc = (along + c.y * wN * _VindSea.z) / L - travel + lerp(0.45, 0.6, chop) * bend + far + pieceShift - 0.25;
+                    float crestId = floor(cyc + 0.5);
+
+                    // Breaking pieces along each crest: short, irregular, different on every crest.
+                    float sx = acrossL / 45 + crestId * 3.7, sy = crestId * 1.3;
+                    float warp = VindFbm2(float2(sx * 0.7, sy + 5), 71) - 0.5;
+                    float sectionArg = VindFbm2(float2(sx + 1.5 * warp, sy), 21) + 0.45 * (edgeBand - 0.5);
+                    float pieceSize = 0.6 + 0.8 * VindFbm2(float2(sx * 1.3 + 9, sy), 81);
+                    float ph = frac(cyc + 0.5) - 0.5 + 0.08 * (VindFbm2(float2(sx * 0.8 + 3, sy + 2), 91) - 0.5);   // 0 at the crest
+                    float width = 0.3 * pieceSize * (0.3 + 1.4 * VindFbm2(vindAnchor / 18, 101));
+                    float front = smoothstep(-width, -0.2 * width, ph) * (1 - smoothstep(0.03, 0.12, ph));
+                    float trail = ph < -width ? exp((ph + width) / 0.18) * 0.6 : 0;
+                    float body = max(front, trail) * smoothstep(0.55, 0.65, sectionArg) * edgeBand;
+
+                    // Puffy clumps with holes for the outline, streaky along the crest inside; even when metres are below a pixel.
+                    float e = 0.03 + 0.1 * saturate(capPixel / 4);
+                    float tt = 0.7 - 0.66 * body;
+                    float clumps = VindFbm2(vindAnchor / 18, 31);
+                    float holes = 1, streakTex = 0.85;   // their fine detail only where a pixel is under 3 m
+                    [branch] if (capPixel < 3)
+                    {
+                        holes = lerp(smoothstep(0.28 - e, 0.34 + e, VindFbm2(vindAnchor / 4, 41) + 0.3 * body), 1, saturate(capPixel / 3));
+                        float streak = VindFbm2(float2(acrossL / 10, ph * L / 2.5 + crestId * 7), 111);
+                        streakTex = lerp(0.55 + 0.45 * smoothstep(0.3, 0.7, streak), 0.85, saturate(capPixel / 3));
+                    }
+                    surf = smoothstep(tt - e, tt + e, clumps) * holes * streakTex * step(0.001, body);
+                    surf *= saturate(1.5 * _VindSurf.z);   // the swell's share of the breaking waves
+
+                    // Surf zone: past the break line every crest has broken and rolls on to the waterline as a bore of white
+                    // water that stays white; behind it torn foam fades but never quite clears before the next bore (user: in
+                    // high seas only thin bores behind the broken pieces, the beach looked clear).
+                    [branch] if (flatZone > 0.01)
+                    {
+                        float broken = max(smoothstep(0.5, 0.68, sectionArg), smoothstep(0.95 * hb, 0.7 * hb, dep));
+                        // Bores in irregular pieces of their own width that thin out as they roll in (one even, fully white
+                        // line per crest across a wide storm surf zone read as tidy stripes, user 77).
+                        float piece = VindFbm2(float2(acrossL / (25 + 8 * hb), crestId * 2.9 + 0.4), 131);
+                        float rolled = saturate((0.95 * hb - dep) / max(0.95 * hb, 0.1));   // 0 at the break line, 1 at the waterline
+                        float boreW = clamp((3 + 2 * hb) / L, 0.04, 0.15) * (0.6 + 0.8 * VindFbm2(float2(acrossL / 30, crestId * 1.7), 137));
+                        float bore = smoothstep(-boreW, -0.3 * boreW, ph) * (1 - smoothstep(0.0, 0.04, ph)) * broken
+                                   * smoothstep(0.3 + 0.25 * rolled, 0.5 + 0.25 * rolled, piece) * lerp(1, 0.55, rolled) * nearLand;
+                        float left = ph < -boreW ? exp((ph + boreW) / 0.3) : 1;   // fades as the bore moves on
+                        float threads = 1 - abs(2 * VindFbm2(float2(acrossL / 40, ph * L / 6 + crestId * 5), 51) - 1);
+                        float streaks = smoothstep(0.78, 0.9, threads) * left * broken * nearLand;
+                        float2 qs = p - dl * (realistic ? 0.3 * speed * T : 0);
+                        // Torn lace, not flat sheets (sharp-edged flat patches read as pale glassy discs, user); denser in a
+                        // big sea, so a storm surf zone reads as churned white water.
+                        float bigSea = smoothstep(1.5, 5, hb);
+                        float lace = smoothstep(0.42 - 0.12 * bigSea, 0.72 - 0.08 * bigSea, VindFbm2(qs / 6, 57 + T / 60)) * smoothstep(0.3 - 0.1 * bigSea, 0.6, VindFbm2(qs / 25, 51 + T / 120));
+                        float bed = lace * (0.25 + 0.5 * left) * broken * lerp(0.4, 1, nearLand);
+                        float zone = max(max(bore * (0.7 + 0.25 * streakTex), streaks * 0.55), bed * (0.6 + 0.2 * bigSea)) * flatZone;
+                        surf = max(surf, zone);
+                    }
+                }
+
+                // Wind waves breaking in the same band (any shore the wind blows onto: no swell exposure needed, the lee in
+                // their height keeps sheltered shores calm), torn along the wind like the whitecaps.
+                [branch] if (band > 0.01 && _VindSurf.w > 0.01)
+                {
+                    if (!hWDone)
+                    {
+                        hW = _VindLen.w * VindWindTile(_VindDisp1, _VindDisp1B, vindAnchor, _VindLen.y, mixer, vindWarpM).y;   // medium tile only, scaled up to the whole height spread; half the lookups
+                    }
+
+                    // About a fifth of the band breaking at once, in pieces ~3 m along the wind, ~8 m along the crest (every
+                    // crest above 0.4 standard deviations, white along its whole length, made solid sheets, user).
+                    float hN = 4 * hW * lee / max(_VindFoam.y, 0.05);
+                    float tornN = (VindFbm2(float2(q.x, q.y / 2.67) / (3 * sqrt(_VindLen.x / 40)), 121 + _VindSwell.w * 0.4) - 0.5) / 0.12;
+                    float levelS = VindLevel(0.2 * band);
+                    float eS = 0.12 + 0.35 * saturate(capPixel / 2);
+                    float windSurf = smoothstep(levelS - eS, levelS + eS, 0.6 * hN + 0.8 * tornN) * smoothstep(0.01, 0.1, band);
+                    surf = max(surf, 0.9 * windSurf * saturate(1.5 * _VindSurf.w));
+                }
+
+                #ifdef VIND_SURF_PREVIEW
+                    if (_VindSurfDesign > 0.5) surf = VindSurfPreview(vindAnchor, dep, c, wN, exposed, capPixel);   // editor-only surf previews (VindTests)
+                #endif
+                vindFoam = vindFoam + saturate(surf * _VindSurf.x) * 0.9 * (1 - vindFoam);
+                vindCapCore = max(vindCapCore, saturate(surf * _VindSurf.x));   // surf is dense white water: lit as a cap's core
             }
         }
     #endif
