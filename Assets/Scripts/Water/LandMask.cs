@@ -29,8 +29,23 @@ namespace Weather
         private static int _generation, _resultGeneration;
         private static bool _forceRebuild;
         private static float _windAngle = float.NaN, _wakeScale;
+        private static Color[] _applied;   // the texture's pixels on the CPU (B: distance to land, km), for LandDistanceKm
 
         public static Texture2D Texture => _texture;
+
+        /// <summary>Distance to land at an anchor-frame point, km (2 km cells); NaN without a map or outside it.</summary>
+        public static float LandDistanceKm(Vector2 point)
+        {
+            var px = _applied;
+            if (px == null)
+            {
+                return float.NaN;
+            }
+
+            Vector2 l = (point - Origin) / Size * Cells;
+            int x = (int)l.x, y = (int)l.y;
+            return x < 0 || y < 0 || x >= Cells || y >= Cells ? float.NaN : px[y * Cells + x].b;
+        }
 
         /// <summary>Lower-left corner of the built map, anchor-frame metres.</summary>
         public static Vector2 Origin => _builtCenter - new Vector2(Size / 2, Size / 2);
@@ -65,6 +80,7 @@ namespace Weather
                 _texture.SetPixels(done);
                 _texture.Apply(false, false);
                 _builtCenter = doneCenter;
+                _applied = done;
             }
 
             var terrain = planet?.TerrainGenerator;
@@ -83,6 +99,7 @@ namespace Weather
             if (planet != _planet || anchorVersion != _anchorVersion)
             {
                 _texture = null;
+                _applied = null;
             }
 
             _forceRebuild = false;
@@ -129,6 +146,8 @@ namespace Weather
                         pixels[i].g = (float)wake[i];
                     }
 
+                    Distance(pixels, step);
+
                     lock (Lock)
                     {
                         _result = pixels;
@@ -161,6 +180,60 @@ namespace Weather
             _anchorVersion = anchorVersion;
             _generation++;
             _forceRebuild = true;
+        }
+
+        /// <summary>Distance to the nearest land cell, km (B; two-pass chamfer, at most 5000 km): how far offshore the sea is,
+        /// for the leftover waves of the open ocean (NearWaves.WaveMinWind).</summary>
+        private static void Distance(Color[] pixels, double cell)
+        {
+            int n = Cells;
+            var d = new float[n * n];
+            for (int i = 0; i < d.Length; i++)
+            {
+                d[i] = pixels[i].r < 0 ? 0 : 1e9f;
+            }
+
+            const float a = 1, b = 1.41421356f;
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    int i = y * n + x;
+                    float v = d[i];
+                    if (x > 0) v = Math.Min(v, d[i - 1] + a);
+                    if (y > 0)
+                    {
+                        v = Math.Min(v, d[i - n] + a);
+                        if (x > 0) v = Math.Min(v, d[i - n - 1] + b);
+                        if (x < n - 1) v = Math.Min(v, d[i - n + 1] + b);
+                    }
+
+                    d[i] = v;
+                }
+            }
+
+            for (int y = n - 1; y >= 0; y--)
+            {
+                for (int x = n - 1; x >= 0; x--)
+                {
+                    int i = y * n + x;
+                    float v = d[i];
+                    if (x < n - 1) v = Math.Min(v, d[i + 1] + a);
+                    if (y < n - 1)
+                    {
+                        v = Math.Min(v, d[i + n] + a);
+                        if (x < n - 1) v = Math.Min(v, d[i + n + 1] + b);
+                        if (x > 0) v = Math.Min(v, d[i + n - 1] + b);
+                    }
+
+                    d[i] = v;
+                }
+            }
+
+            for (int i = 0; i < d.Length; i++)
+            {
+                pixels[i].b = (float)Math.Min(d[i] * cell / 1000, 5000);
+            }
         }
 
         /// <summary>

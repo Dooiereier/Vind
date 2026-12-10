@@ -84,5 +84,50 @@ any duplicate draw where Vind's layer sits on a Vind tile. Can be merged later, 
 5. Matching the see-through, reflection and underwater look; frame-rate comparison against stock water.
 6. Optional: wave orbital velocity in water drag.
 
+## Ideas from another Juno ocean mod (not decided; ideas only, no code taken)
+
+Seen in "The Dawn Environment" (decompiled C#, shaders unreadable). Weighed against what Vind already has:
+
+- **Already covered:** seabed depth map (Vind's `CoastMap`, 640 x 640, built off the main thread with a staged upload),
+  wave height pinned to Hs = 0.21 u²/g (Vind scales its spectrum on the CPU, no GPU read-back needed).
+- **Worth trying, cheap:** a few slow pattern layers (about 0.5, 3, 9 and 37 km) drifting with the wind, nudging sea
+  state about ±20 % and gust patches about ±40 %, so the sea isn't the same everywhere; could feed the roughness
+  patches and wind wakes. Live-wave map size by Water quality (256 px below High) and dropping tiles that shrink below a
+  few pixels as the camera climbs: candidates if the in-game bench shows the live waves cost much.
+- **Later, look:** lace foam from cell edges (Voronoi F2-F1, ~6 m tiles), close to surf design 1, only if the user
+  picks a lace look. A gentler far glare from the sea's roughness (slope variance) above 100-200 km, as a refinement of
+  the far sheen. A small sky and cloud map for rough-water reflections: only if Juno's reflection plane looks wrong on
+  the 3D waves.
+- **Not for Vind:** drawing only on Juno's own tiles with a swapped shader (cheap, but no real 3D waves up close; Vind
+  already swaps per tile and adds its own tessellation, which is where its extra cost comes from).
+
+## Reference clip comparison (user's Blender-style ocean clip; not decided)
+
+The clip: one tile close up, strong sea, steep sharp crests and wide troughs (heavy choppy displacement, ~1/7 steep),
+big white sun glints on every wave face. Vind today: wind waves sideways share `NearWaves.Choppy` = 0.6 (Blender's
+default choppiness is about 1), swell Gerstner steepness capped at 0.8 summed over its three trains, but swell height is
+low for its length (~1/150), so it reads as gentle bumps. Levers if the user wants it: choppy share 1-1.5 in strong
+wind (watch crest folding), a steeper short swell, stronger glints on the 3D waves. Compare first with an in-game shot
+from 20-30 m in strong wind at a similar angle; 1/7 is breaking steepness, real seas are mostly 1/20-1/30.
+In-game shots from 13 m (46-49) diagnosed from code, fixes ranked: (1) height split fixed at 10 % fine / 90 % medium
+tile: at 20 m/s the real share below 40 m is ~2 %, so the fine tile is ~2x too high (lumpy, folding); take the split
+from the spectrum. (2) Juno's PBR lights the water diffusely (N·L on the reflection/refraction colour): steep wave and
+fine-detail normals shade it like rock; diffuse from a smoother normal, the detail only in Fresnel and glint.
+(3) Folded crests (choppy + `nrm *= sign(...)` flip) give the thin black lines: fade the sideways push where the
+surface folds (Jacobian from the neighbour points already computed). (4) Whitecaps on crests from the same fold
+measure. (5) Test whether the lifted sea layer (swell lines, glint) over the 3D tiles adds to
+the mottle. Glints: compare with the sun ahead; heavy swell is mostly masked by the wind sea and the matte shading.
+Raster (50): the fine tile's two copies (40 m, 1.37x turned 26°) blended by a 230 m mixer leave wide single-copy
+zones that show the 40 m lattice; keep both copies always mixed, a third copy at an odd ratio, per-copy slow drift.
+Close-up caps (51) are the 3D water's (frag `vindFoam`, after lighting, flat white, narrow edge): shade them, softer
+edge with a bright core, foam trailing downwind, larger and fewer pieces with the wave length. Pale sea from altitude
+(52-53): far tiles keep the Vind material (far wave texture at Cox-Munk slopes, Toksvig Fresnel tilt, far cap sheen)
+under Juno's diffuse lighting, plus the sea layer; split by test (Water quality Off, whitecaps off), then weaken the
+far texture / tilt and use fix (2).
+KSA shot from a few km up (59, inspiration only): deep slate-blue sea, dense small sharp white flecks everywhere (not only
+in the sun path), stretched across the wind in short rows, fading smoothly into blue haze. Closest Vind piece: the far
+whitecap flecks of Water quality Off (56); levers: flecks instead of the far cap sheen on 3D tiles (size-capped), streak
+shape stretched along the crests, darker far colour (Fresnel tilt `vindTilt`), haze fade left to Juno / Volken.
+
 Difficulty overall: **hard**, about the size of the coast-swell work plus a water shader. Step 1 is cheap and decides
 whether it's worth starting.

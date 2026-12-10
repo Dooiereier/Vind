@@ -25,6 +25,16 @@ namespace Weather
         /// <summary>The sea layer's material (its noise texture and per-frame inputs), or null before it loaded.</summary>
         public static Material LayerMaterial => _material;
 
+        /// <summary>Height of the sea camera above sea level, m (last sea frame).</summary>
+        public static float CameraAltitude => _cameraAltitude;
+
+        /// <summary>Distant whitecaps slider as the shaders' reach (0..0.7): 100 % = the natural look, the old 70 %; above it
+        /// the shaders only kept far dots that the sub-pixel speckle now stands for.</summary>
+        public static float FarCapReach => 0.7f * WeatherSettings.Instance.FarCapDensity.Value / 100f;
+
+        /// <summary>Sea level's distance from the planet centre, m (last sea frame).</summary>
+        public static float SeaRadius => _seaRadius;
+
         /// <summary>Unity world to anchor frame (x east, y north, z up, metres) of the last sea frame.</summary>
         public static Matrix4x4 ToAnchor => _toAnchor;
 
@@ -41,8 +51,28 @@ namespace Weather
         private static Material _material;
         private static Material _utility;
         private static Material _seaOnly;   // sea pass alone, for frames without whitecaps or surf (one draw per tile, not two)
+        private static Material _seaOnWaves;   // the same on tiles drawn with 3D waves: only on pixels that water drew (stencil),
+                                               // so hulls below the lifted sheet are not tinted like water (user 118-120)
         private static Material _onePass;   // both passes in one draw (Performance "One-pass drawing")
         private static bool _needCaps, _capsNow;
+
+        private const float SurfMinHeight = 0.15f;   // m: below this no surf line (matches the shader's gate)
+
+        /// <summary>
+        /// Height of the waves that break at the coast, m: swell and wind waves together, sqrt(Hs_swell^2 + Hs_wind^2) (user:
+        /// either being high gives more surf). Wind waves: fully developed sea 0.0246 U^2 (Pierson-Moskowitz) times Wind wave
+        /// strength. The breaking pieces still follow the swell train's crests and direction.
+        /// </summary>
+        public static float SurfHeight
+        {
+            get
+            {
+                var s = WeatherSettings.Instance;
+                float w = s.SurfaceWindSpeed.Value, u = NearWaves.WaveWind(w, NearWaves.MinWaveWind), swell = 1.5f * Mathf.Max(s.SwellHeightNow, 0);   // as the wind waves' least size
+                float wind = WindSea.Hs(u, NearWaves.WaveFetch, w) * s.LiveStrength.Value / 100f;   // the growth law at the camera's fetch
+                return Mathf.Sqrt(swell * swell + wind * wind);
+            }
+        }
         private static Matrix4x4 _toAnchor = Matrix4x4.identity;
         private static int _seaCameraFrame = -1;
         private static bool _seaCameraAny;
@@ -59,6 +89,23 @@ namespace Weather
         private const float FarSize = 400000;
         private static float _nearBaked = -10, _farBaked = -10;
         private static Vector2 _cameraXY, _nearCenter, _farCenter;
+
+        /// <summary>The camera's ground point in the anchor frame, m (for the land map's distance to land).</summary>
+        public static Vector2 CameraXY => _cameraXY;
+
+        /// <summary>The sea layer's wind-sea train length, m: 0.83 U^2 in calm, WindSea's peak length from 3 m/s.</summary>
+        private static float PatternLength(float windSpeed)
+        {
+            float u = NearWaves.WaveWind(windSpeed, NearWaves.WaveMinWind);
+            return Mathf.Clamp(Mathf.Lerp(0.83f * u * u, WindSea.PeakLength(u, NearWaves.WaveFetch, windSpeed), WindSea.Exempt(windSpeed)), 1.5f, 350);
+        }
+
+        /// <summary>Crest speed factor of those trains against the earlier fully grown ones (√ of the length ratio; 1 in calm).</summary>
+        private static float TrainScale(float windSpeed)
+        {
+            float u = NearWaves.WaveWind(windSpeed, NearWaves.WaveMinWind);
+            return Mathf.Sqrt(Mathf.Clamp(PatternLength(windSpeed), 1.5f, 350) / Mathf.Clamp(0.83f * u * u, 1.5f, 350));
+        }
         private static int _roughAnchor = -1;
         private static bool _loadFailed;
         private static int _lastFrame = -1;
@@ -93,7 +140,7 @@ namespace Weather
         private const double ReanchorDistance = 200000;   // fewer re-anchors at high speed; maps are shifted across them
 
         /// <summary>Surface wind (m/s) where whitecaps start fading in (9 kts) and where they are fully in (12 kts); user choice.</summary>
-        private const float OnsetSpeed = 9 / 1.943844f, FullSpeed = 12 / 1.943844f;
+        internal const float OnsetSpeed = 9 / 1.943844f, FullSpeed = 12 / 1.943844f;
 
         /// <summary>Whitecaps on/off (Advanced Settings window).</summary>
         private static bool Enabled => WeatherSettings.Instance.Whitecaps.Value == 1;
@@ -136,8 +183,38 @@ namespace Weather
             MaterialPropertyBlock properties, ShadowCastingMode castShadows, bool receiveShadows, Transform probeAnchor,
             LightProbeUsage lightProbeUsage, LightProbeProxyVolume lightProbeProxyVolume)
         {
+            long t0 = VindTiming.Now;
+            try
+            {
+                DrawTile(mesh, matrix, material, layer, camera, submesh, properties, castShadows, receiveShadows, probeAnchor, lightProbeUsage, lightProbeProxyVolume);
+            }
+            finally
+            {
+                VindTiming.LayerTicks += VindTiming.Now - t0;
+            }
+        }
+
+        private static void DrawTile(Mesh mesh, Matrix4x4 matrix, Material material, int layer, Camera camera, int submesh,
+            MaterialPropertyBlock properties, ShadowCastingMode castShadows, bool receiveShadows, Transform probeAnchor,
+            LightProbeUsage lightProbeUsage, LightProbeProxyVolume lightProbeProxyVolume)
+        {
             bool near = false;
             var drawMaterial = material;
+            // This frame's inputs first (anchor, coast map step, ...), before the 3D water reads them (NearWaves.Pick refreshes
+            // its material once a frame): read the other way round a coast-map swap reached the two in different frames and the
+            // surf and shallows were drawn in the wrong places for a frame (user video, jet over the sea).
+            Material overlay = null;
+            try
+            {
+                JunoRipples.Survey(material, properties);
+                overlay = Prepare(material);
+            }
+            catch (Exception e)
+            {
+                _loadFailed = true;
+                Debug.LogError(Mod.LogPrefix + "Whitecap layer disabled after an error: " + e);
+            }
+
             if (NearWaves.On)
             {
                 drawMaterial = NearWaves.Pick(mesh, matrix, material, camera);   // real-waves step 3
@@ -148,9 +225,12 @@ namespace Weather
             }
 
             Graphics.DrawMesh(mesh, matrix, drawMaterial, layer, camera, submesh, properties, castShadows, receiveShadows, probeAnchor, lightProbeUsage, lightProbeProxyVolume);
+            if (drawMaterial != material)
+            {
+                NearWaves.NoteDraw(camera, castShadows);
+            }
             try
             {
-                JunoRipples.Survey(material, properties);
                 _waterLayer = layer;
                 _lastDrawFrame = Time.frameCount;
 
@@ -177,7 +257,6 @@ namespace Weather
                     _cameraHooked = true;
                 }
 
-                var overlay = Prepare(material);
 
                 // No whitecaps this frame: the whitecap pass only draws surf, so tiles away from the coast map get the sea pass
                 // alone (Performance "Surf pass only near coasts").
@@ -185,6 +264,13 @@ namespace Weather
                     && !NearCoastMap(mesh, matrix))
                 {
                     overlay = _seaOnly;
+                }
+
+                // Tiles drawn with 3D waves have their whitecaps (at every distance) and surf on the real surface
+                // (VindNearWaterPass.cginc): the sea pass alone here (user: every effect on the waves, one whitecap look).
+                if (overlay != null && drawMaterial != material && _seaOnly != null)
+                {
+                    overlay = _seaOnWaves ?? _seaOnly;
                 }
 
                 if (overlay != null)
@@ -230,6 +316,7 @@ namespace Weather
                 _material.SetShaderPassEnabled("VindUtility", false);   // DrawMesh draws every enabled pass
                 _utility = new Material(shader) { name = "Weather Whitecaps Utility", hideFlags = HideFlags.DontUnloadUnusedAsset };
                 _seaOnly = LoadExtra(SeaShaderPath, "Weather Sea Only");
+                _seaOnWaves = LoadExtra(SeaShaderPath, "Weather Sea Only (3D waves)");
                 _onePass = LoadExtra(OneShaderPath, "Weather Sea One Pass");
                 Debug.Log(Mod.LogPrefix + "Whitecap shader loaded.");
             }
@@ -371,6 +458,8 @@ namespace Weather
             _seaRadius = (float)seaRadius;
             Vector3d cameraSurface = planet.PlanetVectorToSurfaceVector(frame.FrameToPlanetPosition(camera.transform.position));
             _cameraAltitude = (float)(cameraSurface.magnitude - seaRadius);
+            // Sea per pixel straight below the camera: the roughness bakes fade streaks and patches smaller than that.
+            m.SetFloat("_ViewFoot", Mathf.Max(_cameraAltitude, 1) * 2 * Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Max(camera.pixelHeight, 1));
             if (_anchorPlanet != planet || (cameraSurface.normalized * seaRadius - _anchorSurface).magnitude > ReanchorDistance)
             {
                 bool samePlanet = _anchorPlanet == planet;
@@ -526,8 +615,10 @@ namespace Weather
             }
 
             m.SetFloat("_LandOn", land ? 1 : 0);
-            // Wind sea counts as grown at 10 % of the fully-developed fetch (gF/U^2 = 22,000), times the lee length slider.
-            m.SetFloat("_FetchFull", Mathf.Max(224 * windSpeed * windSpeed * settings.LeeLength.Value, 200));
+            // Fetch the wind sea is scaled against (WindSea.ScaleFetch: the camera's fetch up to fully grown; in calm 224 U^2),
+            // times the lee length slider.
+            float grownWind = NearWaves.WaveWind(windSpeed, NearWaves.WaveMinWind);   // the leftover waves offshore grow with fetch too (bays stay calm)
+            m.SetFloat("_FetchFull", WindSea.ScaleFetch(grownWind, NearWaves.WaveFetch, windSpeed, settings.LeeLength.Value));
             m.SetFloat("_LeeLength", settings.LeeLength.Value);
             m.SetFloat("_Surf", settings.Surf.Value);
             // Sea shape: Auto (slider below 0) follows the surface wind setting: parallel swell lines below ~4 m/s,
@@ -535,8 +626,11 @@ namespace Weather
             float shape = settings.SeaShape.Value;
             m.SetFloat("_Choppy", shape < 0 ? Mathf.SmoothStep(0, 1, Mathf.InverseLerp(4, 10, windSpeed)) : shape);
             m.SetFloat("_SwellWaveHeight", 1.5f * settings.SwellHeightNow);
+            m.SetFloat("_SurfHeight", SurfHeight);
             m.SetFloat("_CoastEffect", settings.CoastEffect.Value);          // m, for the surf line (breaks at depth ~1.3 x H)
             m.SetFloat("_WindSpeed", windSpeed);
+            // Leftover waves offshore (NearWaves.WaveMinWind): real wind, live-wave spectrum wind, least wind near coasts / far out.
+            m.SetVector("_MinWave", new Vector4(windSpeed, LiveWaves.SpectrumWind(NearWaves.WaveWind(windSpeed, NearWaves.WaveMinWind)), NearWaves.MinWaveWind, NearWaves.OffshoreMinWind));
             m.SetFloat("_OnsetSpeed", OnsetSpeed);
             m.SetFloat("_FullSpeed", FullSpeed);
 
@@ -544,7 +638,8 @@ namespace Weather
             // Realistic (Settings, default): 0.9 x the crest speed of the shortest wind-sea train (0.52 x the
             // Pierson-Moskowitz peak length), about 0.74 x wind: 7.4 m/s at 10 m/s wind. Calm: the old slow drift.
             bool realistic = WeatherSettings.Instance.RealWaveSpeeds.Value == 1;
-            float crestSpeed = realistic ? 0.74f * windSpeed : CrestSpeedFactor * windSpeed * windSpeed;
+            // Scaled with the trains' length (_PatternLength, below): slower in a young sea near coasts and at most ~0.7 x wind.
+            float crestSpeed = realistic ? 0.74f * windSpeed * TrainScale(windSpeed) : CrestSpeedFactor * windSpeed * windSpeed;
             _drift = (_drift + Time.deltaTime * crestSpeed) % 50000f;
             m.SetFloat("_RealSpeed", realistic ? 1 : 0);
             var perf = WeatherSettings.Instance;
@@ -553,7 +648,7 @@ namespace Weather
             m.SetFloat("_SkipFaint", perf.SkipFaint.Value);
             m.SetFloat("_FastRough", perf.FastRough.Value);
             m.SetFloat("_SpeckOne", perf.SpeckOne.Value);
-            m.SetFloat("_FarReach", perf.FarCapDensity.Value / 100f);
+            m.SetFloat("_FarReach", FarCapReach);
             m.SetFloat("_RagReach", perf.RagReach.Value / 250f);
             m.SetFloat("_HalfRes", perf.WaveRes.Value > 0 ? 1 : 0);
             m.SetFloat("_SeaRadius", _seaRadius);
@@ -564,7 +659,7 @@ namespace Weather
             m.SetFloat("_WaveShade", WaveShading ? 1 : 0);
             m.SetFloat("_CapsOn", caps ? 1 : 0);
             _capsNow = caps;
-            _needCaps = caps || (settings.Surf.Value > 0.001f && CoastMap.Texture != null && settings.SwellHeightNow > 0.01f);
+            _needCaps = caps || (settings.Surf.Value > 0.001f && CoastMap.Texture != null && SurfHeight > SurfMinHeight);
 
             // Wave lines: strength (Wave settings) and the main wave length for the wind, m (~7 m at 3 m/s, 80 m at 10 m/s).
             m.SetFloat("_PatternStrength", lines ? PatternStrength : 0);
@@ -585,12 +680,14 @@ namespace Weather
             m.SetFloat("_SlickStrength", lines ? 0.4f * WeatherSettings.Instance.CalmSlicks.Value * slickNear : 0);
             var s = WeatherSettings.Instance;
             m.SetFloat("_SpeckBright", s.SpeckBrightness.Value);
+            Shader.SetGlobalFloat("_VindWaterBright", s.WaterBrightness.Value / 100f);   // global: every sea-layer material, no per-copy setting
             m.SetFloat("_LineLimit", s.LineLimit.Value);
             m.SetFloat("_WindSea", lines ? s.WindSea.Value : 0);
             m.SetFloat("_SunWaves", s.SunWaves.Value);
             m.SetFloat("_SkyReflect", s.SkyReflection.Value);
-            // Wind sea: Pierson-Moskowitz peak length of a fully developed sea, 0.83 x wind^2 m (3 m at 2 m/s, 83 m at 10 m/s).
-            m.SetFloat("_PatternLength", Mathf.Clamp(0.83f * windSpeed * windSpeed, 1.5f, 350));
+            // Wind sea: in calm the Pierson-Moskowitz peak length 0.83 x U^2 m (as before); from 3 m/s the growth law's peak
+            // length at the camera's fetch (WindSea: 31 m at 10 m/s open sea, 8 m at 5 km fetch).
+            m.SetFloat("_PatternLength", PatternLength(windSpeed));
             m.SetFloat("_FoamTime", (float)(Time.timeSinceLevelLoad % 100000));
 
             // Juno's own sun light: RenderSettings.sun is not set in flight, and the fallback (sun straight overhead) lit the
@@ -700,6 +797,7 @@ namespace Weather
                 RenderTexture.active = previous;
                 _material.SetTexture("_SeaPatternTex", target);
                 _seaOnly?.SetTexture("_SeaPatternTex", target);
+                _seaOnWaves?.SetTexture("_SeaPatternTex", target);
                 _onePass?.SetTexture("_SeaPatternTex", target);
             }
             catch (System.Exception e)

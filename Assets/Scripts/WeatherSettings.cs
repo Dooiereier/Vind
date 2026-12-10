@@ -132,8 +132,19 @@ namespace Weather
         /// <summary>Share of the wind applied to a craft touching the ground, % (Advanced Settings; 100 = full).</summary>
         public StoredInt LandedWind { get; } = new StoredInt("LandedWind", 40, 0, 100);
 
+        /// <summary>Thermals (Advanced Settings): 0 Off, 1 Weak, 2 Normal, 3 Strong (see <see cref="Thermals"/>). Off until tried in game.</summary>
+        public StoredInt Thermals { get; } = new StoredInt("Thermals", 0, 0, 3);
+
+        /// <summary>Climb sound volume, % (Advanced Settings; 0 = Off: no audio object at all). See <see cref="Vario"/>.</summary>
+        public StoredFloat ClimbSound { get; } = new StoredFloat("ClimbSound", 0, 0, 100);
+
+        /// <summary>Climb sound: low tone in clearly sinking air (below −2 m/s) on (1) / off (0, climb beeps only).</summary>
+        public StoredInt SinkTone { get; } = new StoredInt("SinkTone", 1, 0, 1);
+
         /// <summary>Advanced Settings window: waves and whitecaps at realistic speeds (1) or one calm shared drift (0).</summary>
         public StoredInt RealWaveSpeeds { get; } = new StoredInt("RealWaveSpeeds", 1, 0, 1);
+        public StoredInt BoatSwell { get; } = new StoredInt("BoatSwell", 1, 0, 1);   // floating craft ride Vind's swell (BoatWaves)
+        public StoredInt BoatWaves { get; } = new StoredInt("BoatWaves", 1, 0, 1);   // ... and its wind waves
 
         // Performance switches (Advanced Settings window), each on by default; off = the slower original, for comparing frame rates.
         public StoredInt FastSwell { get; } = new StoredInt("PerfFastSwell", 1, 0, 1);
@@ -155,8 +166,8 @@ namespace Weather
         /// <summary>Real-waves plan step 1 (test): near sea tiles drawn with a copy of Juno's water material, marked red.</summary>
         public StoredInt NearTileTest { get; } = new StoredInt("NearTileTest", 0, 0, 2);
 
-        /// <summary>Real-waves step 3: real 3D waves on the sea tiles near the camera (NearWaves.cs). Off by default.</summary>
-        public StoredInt Waves3D { get; } = new StoredInt("Waves3D", 0, 0, 1);
+        /// <summary>Water quality: 0 Off (Juno's water), 1 Low, 2 Medium, 3 High (3D waves near the camera, NearWaves.cs).</summary>
+        public StoredInt WaterQuality { get; } = new StoredInt("WaterQuality", 3, 0, 3);
 
         /// <summary>Real-waves step 2 debug view: live-wave height maps and heights on screen (needs Live waves).</summary>
         public StoredInt LiveWaveDebug { get; } = new StoredInt("LiveWaveDebug", 0, 0, 1);
@@ -196,16 +207,11 @@ namespace Weather
                     return SwellHeight.Value;
                 }
 
-                float u = SurfaceWindSpeed.Value;
-                return Mathf.Clamp(0.7f * 0.0246f * u * u / 1.5f, 0.6f, 3);
+                return AutoSwellHeight;
             }
         }
 
-        /// <summary>
-        /// Swell length in use, m. Auto: 150 m in calm weather (old ocean swell, ~10 s), longer in stronger wind (storms send
-        /// out longer swell): 150 + 10 (U - 5)^1.2, in 10 m steps (so the coast map rebuilds only on a real change), at most
-        /// 400: ~220 m at 10 m/s, ~310 at 15, 400 at 20.
-        /// </summary>
+        /// <summary>Swell length in use, m; Auto: <see cref="AutoSwellLength"/>.</summary>
         public float SwellLengthNow
         {
             get
@@ -215,8 +221,7 @@ namespace Weather
                     return SwellLength.Value;
                 }
 
-                float u = SurfaceWindSpeed.Value;
-                return Mathf.Min(400, Mathf.Round((150 + 10 * Mathf.Pow(Mathf.Max(0, u - 5), 1.2f)) / 10) * 10);
+                return AutoSwellLength;
             }
         }
 
@@ -253,7 +258,7 @@ namespace Weather
         // Wind panel settings: not touched by the Advanced Settings presets (user: presets only for the Advanced Settings window).
         private static readonly string[] WindPanelKeys =
         {
-            "SpeedUnit", "SurfaceWindSpeed", "HighAltitudeWindSpeed", "WindDirection", "LowTurbulence", "HighTurbulence", "SwellHeight2", "SwellLength2",
+            "SpeedUnit", "SurfaceWindSpeed", "HighAltitudeWindSpeed", "WindDirection", "LowTurbulence", "HighTurbulence", "SwellHeight2", "SwellLength2", "WindDial",
         };
 
         private static bool InSettingsWindow(IStored setting) => System.Array.IndexOf(WindPanelKeys, setting.Key.Substring(KeyPrefix.Length)) < 0;

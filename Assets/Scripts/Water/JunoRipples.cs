@@ -59,6 +59,25 @@ namespace Weather
             }
         }
 
+        /// <summary>The same ripple choice on a copy of Juno's material (Vind's 3D-wave water draws every sea tile).</summary>
+        public static void ApplyTo(Material copy)
+        {
+            if (copy == null || _original == null)
+            {
+                return;
+            }
+
+            int mode = WeatherSettings.Instance.JunoRipples.Value;
+            for (int i = 0; i < Maps.Length; i++)
+            {
+                if (copy.HasProperty(Maps[i]))
+                {
+                    bool off = mode == 2 || (mode == 1 && i == 0) || LiveWaves.Shading;
+                    copy.SetTexture(Maps[i], off ? Texture2D.normalTexture : _original[i]);
+                }
+            }
+        }
+
         private static readonly System.Collections.Generic.HashSet<Material> SurveyMaterials = new System.Collections.Generic.HashSet<Material>();
         private static int _surveyStart = -1, _surveyDraws, _surveyBlocks, _surveyBlockMaps;
         private static bool _surveyed;

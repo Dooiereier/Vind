@@ -95,6 +95,7 @@
             float4 _RoughNearOrigin;   // xy corner, z size, anchor-frame m
             float4 _RoughFarOrigin;
             float4 _BakeOrigin;        // bake pass: xy corner, z size (m), w texels across
+            float _ViewFoot;           // m of sea per pixel straight below the camera (bakes: streaks and patches at that scale)
 
             float _WaveLift;           // m: lift above the flat sea, at least Juno's wave height
             float _WaveLiftDist;       // m: distance out to which Juno moves the water for waves
@@ -375,6 +376,27 @@
             // thinner foam left behind; patchy old foam on the shallow flat behind. Crest positions from the main swell
             // train exactly as pass 1 draws it (same phase, bends, coast delay), so the white water sits on visible crests.
             // Returns foam cover 0..1.
+            // How far offshore (0 near coasts, 1 from ~8 km out) for the leftover waves of the open ocean
+            // (NearWaves.WaveMinWind): distance to land from the coast map near shore, else the land map (B).
+            float OffshoreRamp(float2 xy)
+            {
+                float km = 1e4;
+                [branch] if (_LandOn > 0.5)
+                {
+                    float2 l = (xy - _LandOrigin.xy) / _LandOrigin.z;
+                    km = all(l > 0) && all(l < 1) ? tex2Dlod(_LandMask, float4(l, 0, 0)).b : km;
+                }
+
+                [branch] if (_CoastOn > 0.5)
+                {
+                    float2 cuv = (xy - _CoastOrigin.xy) / _CoastOrigin.z;
+                    float w = saturate(min(min(cuv.x, 1 - cuv.x), min(cuv.y, 1 - cuv.y)) / 0.08);
+                    km = min(km, lerp(1e4, tex2Dlod(_CoastFetch, float4(cuv, 0, 0)).a, w));
+                }
+
+                return smoothstep(OFFSHORE_START, OFFSHORE_FULL, km);
+            }
+
             float SurfFoam(float2 xy, float footprint)
             {
                 float2 fN;
@@ -382,12 +404,21 @@
                 float3 mN;
                 float4 c = CoastSample(_CoastMap, _CoastMinus, _CoastFetch, _CoastOrigin, xy, fN, wN, mN);
                 float dep = lerp(10000, c.x, wN);
-                float bd = 1.3 * max(_SwellWaveHeight, 0.3);
                 // Only where the swell actually arrives (open water upwave): sheltered shallow bays filled with white blocks (user).
                 float L0 = max(_SwellLength, 10);
-                float exposed = smoothstep(2 * L0, 12 * L0, lerp(1e9, fN.y, wN));
-                float edgeBand = smoothstep(1.35 * bd, 1.0 * bd, dep) * smoothstep(0.6 * bd, 0.85 * bd, dep) * exposed;
-                float flatZone = smoothstep(bd, 0.7 * bd, dep) * smoothstep(0.03, 0.2, dep) * exposed;   // up to the waterline
+                float2 fetchM = lerp(1e9, fN, wN);   // wind, swell fetch, m
+                // Bore lines only near land (as VindNearWaterPass.cginc): over far shallow banks only breaking pieces stay.
+                float nearLand = 1 - smoothstep(1.5, 4, lerp(1e4, tex2Dlod(_CoastFetch, float4((xy - _CoastOrigin.xy) / _CoastOrigin.z, 0, 0)).a, wN));
+                float exposed = smoothstep(2 * L0, 12 * L0, fetchM.y);
+                // Breaking height here, as VindNearWaterPass.cginc (kept in step): swell dimmed in its shadow, wind waves lower
+                // at short fetch. Scattered breakers from ~1.3 x it, break line ~0.75-1 x, surf zone from ~1 x to the waterline.
+                float hSwell = _SwellWaveHeight * (0.35 + 0.65 * smoothstep(150, 60 * max(_SwellLength, 150) * max(_LeeLength, 0.05), fetchM.y));
+                float hWind = sqrt(max(_SurfHeight * _SurfHeight - _SwellWaveHeight * _SwellWaveHeight, 0))
+                    * sqrt(saturate(fetchM.x / max(_FetchFull, 1))) * smoothstep(50, 400, fetchM.x);
+                float hb = max(sqrt(hSwell * hSwell + hWind * hWind), 0.3);
+                float edgeBand = smoothstep(1.3 * hb, 1.0 * hb, dep) * smoothstep(0.55 * hb, 0.75 * hb, dep) * exposed;
+                float arrives = saturate(1.5 * (hSwell * exposed + hWind) / hb);   // wind waves need no swell exposure
+                float flatZone = smoothstep(1.05 * hb, 0.85 * hb, dep) * smoothstep(0.03, 0.2, dep) * arrives;   // up to the waterline
                 [branch] if (edgeBand + flatZone < 0.01)
                 {
                     return 0;
@@ -423,7 +454,9 @@
                 float sectionArg = Fbm2(float2(sx + 1.5 * warp, sy), 21) + 0.45 * (edgeBand - 0.5);
                 float pieceSize = 0.6 + 0.8 * Fbm2(float2(sx * 1.3 + 9, sy), 81);
                 float ph = frac(cyc + 0.5) - 0.5 + 0.08 * (Fbm2(float2(sx * 0.8 + 3, sy + 2), 91) - 0.5);   // 0 at the crest
-                float width = 0.3 * pieceSize * (0.3 + 1.4 * Fbm2(xy / 18, 101));
+                // At most ~6 m + 4 x the breaking height wide: as a share of the swell length alone, a 170 m swell made bands up to
+                // ~100 m wide, and with the wind waves' height in the breaking depth they filled in as flat white slabs (user, 44.png).
+                float width = min(0.3 * pieceSize * (0.3 + 1.4 * Fbm2(xy / 18, 101)), (6 + 4 * hb) / L);
                 float front = smoothstep(-width, -0.2 * width, ph) * (1 - smoothstep(0.03, 0.12, ph));
                 float trail = ph < -width ? exp((ph + width) / 0.18) * 0.6 : 0;
                 float body = max(front, trail) * smoothstep(0.55, 0.65, sectionArg) * edgeBand;
@@ -432,28 +465,35 @@
                 // too square); inside, the white water is streaky along the crest, moving with it, instead of flat white (user:
                 // solid blocks too pronounced). Wider edges, no holes and even texture when a few metres are below a pixel.
                 float e = 0.03 + 0.1 * saturate(footprint / 4);
-                float t = 0.7 - 0.66 * body;
+                float t = 0.7 - 0.45 * body;   // holes and gaps stay even in the densest part (0.66 / 0.3: solid slabs)
                 float clumps = Fbm2(xy / 18, 31);
-                float holes = lerp(smoothstep(0.28 - e, 0.34 + e, Fbm2(xy / 4, 41) + 0.3 * body), 1, saturate(footprint / 3));
+                float holes = lerp(smoothstep(0.28 - e, 0.34 + e, Fbm2(xy / 4, 41) + 0.1 * body), 1, saturate(footprint / 3));
                 float streak = Fbm2(float2(acrossL / 10, ph * L / 2.5 + crestId * 7), 111);
                 float streakTex = lerp(0.55 + 0.45 * smoothstep(0.3, 0.7, streak), 0.85, saturate(footprint / 3));
                 float foam = smoothstep(t - e, t + e, clumps) * holes * streakTex * step(0.001, body);
 
-                // Behind the break each wave runs on to the shore as a band of white water (a bore) on its crest, and leaves lace
-                // streaks along the crest that fade out until the next wave (user: streaks are fine if the surf runs to the shore
-                // and leaves them as it retreats; steady threads with no wave showed as stray streaks). Plus soft faint patches.
+                // Surf zone: past the break line every crest has broken and rolls on to the waterline as a bore of white water
+                // that stays white, leaving lace streaks and torn foam that fade but never quite clear before the next bore (user:
+                // in high seas only thin bores behind the broken pieces, the beach looked clear). Outside the break line the
+                // bores follow only the pieces that broke (with a pattern of their own they ran on behind unbroken stretches, user).
                 [branch] if (flatZone > 0.01)
                 {
-                    // Only behind the pieces of the crest that broke (the surf's own pieces, a little wider): with a pattern of its own
-                    // the bore ran on behind unbroken stretches too, so the surf covered only part of the foam (user).
-                    float broken = smoothstep(0.5, 0.68, sectionArg);
-                    float bore = smoothstep(-0.12, -0.03, ph) * (1 - smoothstep(0.0, 0.05, ph)) * broken;
-                    float left = ph < -0.03 ? exp((ph + 0.03) / 0.22) : 0;   // fades as the crest moves on
+                    float broken = max(smoothstep(0.5, 0.68, sectionArg), smoothstep(0.95 * hb, 0.7 * hb, dep));
+                    // Irregular bore pieces thinning as they roll in; denser churned foam in a big sea (user 77: tidy stripes).
+                    float piece = Fbm2(float2(acrossL / (25 + 8 * hb), crestId * 2.9 + 0.4), 131);
+                    float rolled = saturate((0.95 * hb - dep) / max(0.95 * hb, 0.1));
+                    float boreW = clamp((3 + 2 * hb) / L, 0.04, 0.15) * (0.6 + 0.8 * Fbm2(float2(acrossL / 30, crestId * 1.7), 137));
+                    float bore = smoothstep(-boreW, -0.3 * boreW, ph) * (1 - smoothstep(0.0, 0.04, ph)) * broken
+                               * smoothstep(0.3 + 0.25 * rolled, 0.5 + 0.25 * rolled, piece) * lerp(1, 0.55, rolled) * nearLand;
+                    float left = ph < -boreW ? exp((ph + boreW) / 0.3) : 1;   // fades as the bore moves on
                     float threads = 1 - abs(2 * Fbm2(float2(acrossL / 40, ph * L / 6 + crestId * 5), 51) - 1);
-                    float streaks = smoothstep(0.78, 0.9, threads) * left * broken;
+                    float streaks = smoothstep(0.78, 0.9, threads) * left * broken * nearLand;
                     float2 q = p - dl * (realistic ? 0.3 * speed * _FoamTime : 0);
-                    float patch = smoothstep(0.5, 0.75, Fbm2(q / 30, 51 + _FoamTime / 120)) * smoothstep(0.4, 0.6, Fbm2(q / 120, 61 + _FoamTime / 300));
-                    foam = max(foam, max(max(bore * 0.75, streaks * 0.55), patch * 0.3) * flatZone);
+                    // Torn lace, not flat sheets (sharp-edged flat patches read as pale glassy discs on the water, user).
+                    float bigSea = smoothstep(1.5, 5, hb);
+                    float lace = smoothstep(0.42 - 0.12 * bigSea, 0.72 - 0.08 * bigSea, Fbm2(q / 6, 57 + _FoamTime / 60)) * smoothstep(0.3 - 0.1 * bigSea, 0.6, Fbm2(q / 25, 51 + _FoamTime / 120));
+                    float bed = lace * (0.25 + 0.5 * left) * broken * lerp(0.4, 1, nearLand);
+                    foam = max(foam, max(max(bore * (0.7 + 0.25 * streakTex), streaks * 0.55), bed * (0.6 + 0.2 * bigSea)) * flatZone);
                 }
 
                 return foam;
@@ -468,8 +508,57 @@
             //   from ~11 m/s the whitecaps gather in them (foamRows > 1 there);
             // - island wind wakes: calm plumes downwind of land, scaled by the land's height (coast map), in fingers.
             // Thin single slick lines were tried and removed (they looked like shipping routes).
+                    // Whitecaps smaller than a pixel (beyond the caps' 50 m limit): each pixel shows the white of the caps that fall inside its
+            // patch of sea, a random count for that patch (Poisson, mean = cover x area / one cap's area), as a multiplier on their
+            // average white (mean 1). Few caps per pixel: some pixels bright, many none; many caps: it calms to the even average.
+            // Patches fixed on the sea at the pixel's size (two power-of-two sizes blended), so it does not crawl as the camera moves
+            // (user, 101: whitecaps should continue much further, as scattered brighter pixels).
+            float VindHash(float2 p, float s)
+            {
+                float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973) + s * 0.1);
+                q += dot(q, q.yzx + 33.33);
+                return frac((q.x + q.y) * q.z);
+            }
+
+            float VindCapSpeckle(float2 xy, float footprint, float cover, float capArea)
+            {
+                float level = max(log2(footprint / 16), 0), l0 = floor(level), b = level - l0;
+                float m = 0;
+                [unroll] for (int k = 0; k < 2; k++)
+                {
+                    float cell = 16 * exp2(l0 + k);
+                    float2 c = floor(xy / cell);
+                    float lambda = max(cover * cell * cell / max(capArea, 1), 1e-4);
+                    float u = VindHash(c, 7.1 + l0 + k), u2 = VindHash(c + 31.7, 3.3 + l0 + k);
+                    float x;
+                    [branch] if (lambda < 8)
+                    {
+                        // Poisson by inverse transform (at most 24 steps).
+                        float p = exp(-lambda), f = p;
+                        x = 0;
+                        [loop] for (int i = 0; i < 24 && u > f; i++)
+                        {
+                            x += 1;
+                            p *= lambda / x;
+                            f += p;
+                        }
+                    }
+                    else
+                    {
+                        x = max(0, lambda + sqrt(lambda) * sqrt(-2 * log(max(u, 1e-6))) * cos(6.2831853 * u2));
+                    }
+
+                    m += (k == 0 ? 1 - b : b) * x / lambda;
+                }
+
+                return m;
+            }
+
+            // Streaks, gust patches and slicks at their real size only: where a pixel covers more than their width they fade to their
+            // average (from orbit the 2.6 km streaks drew pixel-fine brushed lines over the whole ocean, user 103 / zoom video).
             float Roughness(float2 xy, float footprint, out float foamRows, bool cheap)
             {
+                float streakSeen = 1 - smoothstep(300, 1500, footprint), patchSeen = 1 - smoothstep(3000, 10000, footprint);
                 foamRows = 1;
                 float u = max(_WindSpeed, 0);
                 float2 dir = float2(cos(_WindAngle), sin(_WindAngle));
@@ -518,7 +607,7 @@
                     float ga = along - 0.8 * u * _FoamTime;
                     float gw = 0.6 * Fbm2(float2(across / 6000 + 0.8 * (Fbm2(float2(across / 15000, ga / 20000), 420) - 0.5), ga / 9000), 410 + _FoamTime / 600)
                              + 0.4 * Fbm2(float2(across / 16000, ga / 24000), 415 + _FoamTime / 900);
-                    gusts = smoothstep(0.48, 0.75, gw) - 0.6 * (1 - smoothstep(0.25, 0.46, gw));
+                    gusts = (smoothstep(0.48, 0.75, gw) - 0.6 * (1 - smoothstep(0.25, 0.46, gw))) * patchSeen;
                 }
                 // Weaker in strong wind (the whole sea is rough; user), tuned to the strong-wind look the user liked at slider 0.7.
                 // Calm sea (below ~3 m/s): marbled film slicks take over from the gust patches (user liked the preview,
@@ -534,10 +623,11 @@
                     float m = Fbm2(xy / 8000 + 3 * warp, 520 + _FoamTime / 4000);   // a third of the first size (user: too large)
                     float vein = 1 - abs(2 * m - 1);
                     float smoothed = smoothstep(0.75, 0.95, vein) * 0.8 + smoothstep(0.62, 0.72, m) * 0.5;
-                    slick = lerp(1, max(0.15, 1 - smoothed), calmW);
+                    slick = lerp(1, max(0.15, 1 - smoothed), calmW * patchSeen);
                 }
                 // Wind streaks: irregular spacing, wandering and breaking up.
                 // Cheap (whitecap pass): the streaks only where they gather the foam (strong wind).
+                streakW *= streakSeen;
                 [branch] if (streakW > 0.01 && (!cheap || foamW > 0.01))
                 {
                     float warp = Fbm2(float2(across / 12000, along / 30000), 430) - 0.5;
@@ -663,7 +753,15 @@
                 // and, below, the sun glint's spread.
                 float foamRowsSea;
                 float rough = RoughnessAt(xy, max(length(abs(gx) + abs(gy)), 0.001), foamRowsSea, _FastGlint > 0.5);
-                float seaStrength = _WindSea * smoothstep(1.5, 4, _WindSpeed) * min(rough, 1.2);   // glassy below 1.5 m/s
+                // Leftover waves offshore, joined with the real wind as sqrt(u^2 + least^2) (NearWaves.WaveWind): glassy in calm
+                // near coasts, a faint wind sea far out (the real wind still sets the whitecaps). uWave: the waves' wind here,
+                // against the live waves' spectrum wind (their slopes x sqrt of it).
+                float offshore = OffshoreRamp(xy);
+                float uSea = sqrt(_WindSpeed * _WindSpeed + _MinWave.w * offshore * _MinWave.w * offshore);
+                float uLeast = lerp(_MinWave.z, _MinWave.w, offshore);
+                float uWave = sqrt(_WindSpeed * _WindSpeed + uLeast * uLeast);
+                float seaStrength = _WindSea * smoothstep(1.5, 4, uSea) * min(rough, 1.2)
+                    * (_LiveOn > 0.5 ? sqrt(saturate(uWave / max(_MinWave.y, 0.1))) : 1);   // glassy below the least wave wind
                 float Ls = max(_SwellLength, 10), Lw = max(_PatternLength, 1);
                 // 3D waves near the camera (real-waves step 3): there the moving surface and its fine detail show the wind sea, so
                 // its drawn shading fades out over the same distances. The swell lines stay: the 3D swell uses the same phase, so
@@ -725,7 +823,7 @@
                 // textbook diffraction picture); diffracted swell is weaker, from 60 % right behind land back to full over
                 // ~30 swell lengths x lee length, at least 4.5 km (scaled down with a short swell, a 60 m swell's lee was gone in
                 // 0.9 km, user).
-                float shadowEnd = 30 * max(_SwellLength, 150) * max(_LeeLength, 0.05);   // 4.5 km at 150 m: the swell runs on straight but dimmed (user)
+                float shadowEnd = 60 * max(_SwellLength, 150) * max(_LeeLength, 0.05);   // 9 km at 150 m: the swell runs on straight but dimmed (user); longer than the wind sea's lee (user, 45.png)
                 float shadow = 0.35 + 0.65 * smoothstep(150, shadowEnd, swellFetch);   // 60 % left sheltered bays too lively
                 // Lower where refraction spreads the swell (grazing coasts, round headlands, bays; review), higher where it focuses;
                 // dimmed where the two wrapped fields join behind an island (knots, user). Scaled with the Coast effect slider.
@@ -766,7 +864,9 @@
                 // Downwind of land the wind sea grows with the open water upwind, like its height (JONSWAP ~ fetch^0.5): a calm
                 // band along a lee shore that fills in over the grown fetch (user liked the preview, Drafts/LeeGrowth.png).
                 // Before, it was back at full strength 400 m behind land, only shorter and steeper.
-                float grow = max(0.05, sqrt(saturate(fetchRatio)));
+                // Its look (short, steep waves: glint, texture) is back at a quarter of the grown fetch (5.6 km at 10 m/s, half
+                // at 1.4 km): with the whole fetch the calm wind-sea lee outlasted the swell's shadow (user, 45.png).
+                float grow = max(0.05, sqrt(saturate(4 * fetchRatio)));
                 float lee = smoothstep(50, 400, fetch) * smoothstep(0.3, 1.5, depth) * grow;
                 float seaFull = seaStrength * wFull * lee, seaMid = seaStrength * wMid * lee, seaShort = seaStrength * wShort * lee;
 
@@ -878,13 +978,23 @@
                     float skyN = rz > 0 ? lerp(1.0, 0.42, sqrt(rz)) : 0.35;   // below the horizon: the sea itself
                     float sky0 = lerp(1.0, 0.42, sqrt(saturate(rz0)));
                     float lit = lerp(0.08, skyN, fr), lit0 = lerp(0.08, sky0, fr0);
+                    // The mirror slope too: only the difference of the two is kept, so faces go light and dark but the sea
+                    // averages to flat water (all of it raised the average: paler, greyer far sea than Water quality Off, user).
+                    float3 nM = normalize(float3(-slope * 0.45, 1));
+                    float frM = 0.02 + 0.98 * pow(1 - saturate(dot(eye, nM)), 5);
+                    float rzM = reflect(viewA, nM).z;
+                    float litM = lerp(0.08, rzM > 0 ? lerp(1.0, 0.42, sqrt(rzM)) : 0.35, frM);
                     // Near the horizon the Fresnel term reacts to the tiniest tilt and turned the distant sea into blocky bands
                     // (user; the half-res pattern made them steps): faded out at grazing view, and limited.
                     // Also where a swell wave spans only a few pixels (blocky stair-steps in the middle distance, user: "low res";
                     // worst from the Half / Third resolution pattern, whose pixels are larger).
                     float pxSize = length(abs(gx) + abs(gy));
                     float fine = 1 - smoothstep(0.06, 0.18, pxSize * max(_LineLimit, 1) / Ls);
-                    float skyFresnel = clamp(pow(lit / max(lit0, 0.01), 0.7) - 1, -0.35, 0.35) * smoothstep(0.03, 0.18, eye.z) * fine;
+                    // SEA_SKY_LIFT: share of the full (raised) reflection kept, as VIND_SKY_LIFT in VindNearWaterPass.cginc.
+                    #define SEA_SKY_LIFT 0.0
+                    float skyFull = pow(lit / max(lit0, 0.01), 0.7) - 1;
+                    float skyOdd = lerp(0.5 * (pow(lit / max(lit0, 0.01), 0.7) - pow(litM / max(lit0, 0.01), 0.7)), skyFull, SEA_SKY_LIFT);
+                    float skyFresnel = clamp(skyOdd, -0.35, 0.35) * smoothstep(0.03, 0.18, eye.z) * fine;
                     float skyOld = dot(slope, rayH) * (0.08 + 0.11 * (1 - grazing));
                     float sky = _SkyReflect > 0.5 ? skyFresnel : skyOld;
                     float sun = dot(slope, sunA.xy) * 0.04 * _SunWaves * day;
@@ -991,11 +1101,11 @@
                     float2 f = tex2Dlod(_SeaPatternTex, float4(uv, 0, 0)).rg;
                     [branch] if (f.y > 0.99)
                     {
-                        return fixed4(0.5 * f.xxx, 1);
+                        return fixed4(0.5 * bright * f.xxx, 1);
                     }
                 }
 
-                return fixed4(0.5 * SeaFactor(i.world, xy, gx, gy, _WorldSpaceCameraPos).xxx, 1);
+                return fixed4(0.5 * bright * SeaFactor(i.world, xy, gx, gy, _WorldSpaceCameraPos).xxx, 1);
             }
 
             // Pass 3 (Wave resolution Half / Third): a screen-filling pass into a reduced-size texture before the camera renders. Each pixel's
@@ -1037,7 +1147,7 @@
             {
                 float2 xy = _BakeOrigin.xy + i.uv * _BakeOrigin.z;
                 float rows;
-                float r = Roughness(xy, _BakeOrigin.z / _BakeOrigin.w, rows, false);
+                float r = Roughness(xy, max(_BakeOrigin.z / _BakeOrigin.w, _ViewFoot), rows, false);
                 return float4(r, rows, 0, 1);
             }
 
@@ -1110,7 +1220,11 @@
                     // band made specks visibly switch while flying over them (the bands move with the camera).
                     // Base 2.5 m/pixel (was 4): distant crests stay about 2-3 pixels deep instead of ~1, which flickered as
                     // they crossed pixels with any camera movement; they are dimmed below to stay modest.
-                    float level = clamp(log2(footprint / (2.5 * waveSize)), 0, 7);
+                    // Past ~10 m of sea per pixel the specks stop growing and hand over, within one size step (to ~20 m), to an
+                    // even lit brightening of the same white as the 3D water's caps (VindNearWaterPass.cginc; user, 89 / 90:
+                    // specks from orbit stood for hundreds of metres); its strength is the Distant whitecaps slider.
+                    float sheenW = smoothstep(3, 5, log2(footprint / 1.2));   // 9.6 -> 38 m per pixel, as the 3D water's caps
+                    float level = clamp(log2(footprint / (2.5 * waveSize)), 0, max(log2(13.6 / (2.5 * waveSize)), 0));
                     float l0 = floor(level);
                     float blend = smoothstep(0.1, 0.9, level - l0);   // wide: a narrow band showed two speck sizes with a line between (user)
                     // Far away the enlarged dots first dim to 40 %, then fade out (user: from orbit every pixel's tiny white share
@@ -1129,12 +1243,12 @@
                     float shareSmall = _SpeckOne > 0.5 ? 1.0 : 0.7;
                     float thSmall0 = Threshold(coverage * shareSmall * (1 - blend)), thBig0 = Threshold(coverage * 0.35 * (1 - blend));
                     float2 fa = float2(0, -1), fb = float2(0, -1);
-                    [branch] if (blend < 0.999)
+                    [branch] if (blend < 0.999 && sheenW < 0.999)
                     {
                         fa = SpecksLevel(xy, exp2(l0) * waveSize, k, wSnap, sectorStep, thSmall0, thBig0, downwind, footprint);
                     }
 
-                    [branch] if (blend > 0.001)
+                    [branch] if (blend > 0.001 && sheenW < 0.999)
                     {
                         fb = SpecksLevel(xy, exp2(l0 + 1) * waveSize, k, wSnap, sectorStep, Threshold(coverage * shareSmall * blend), Threshold(coverage * 0.35 * blend), downwind, footprint);
                     }
@@ -1144,9 +1258,12 @@
                     // Plain crests far out. A foam trail (shifted copies of the crest) and an early lace pattern were
                     // removed: the copies looked like twin bars, the lace striped and flickered (user feedback).
                     float body = f.x;
-                    alpha = saturate(body * 0.85 * _SpeckBright) * farDim;   // far fade: Distant whitecaps slider (user asked for it; 100 % = none)
-                    // With 3D waves the near whitecaps are drawn on the real crests instead (VindNearWaterPass.cginc).
-                    alpha *= _Waves3D.z > 0.5 ? smoothstep(_Waves3D.x, _Waves3D.y, dist) : 1;
+                    alpha = saturate(body * 0.85 * _SpeckBright) * farDim * (1 - sheenW);   // far fade: Distant whitecaps slider (user asked for it; 100 % = none)
+                    // The 3D caps' mean white (0.9 x 35 % + 0.3 x 65 %) as their sub-pixel speckle (VindCapSpeckle), full below 70 %.
+                    [branch] if (sheenW > 0.001)
+                    {
+                        alpha = saturate(alpha + sheenW * 0.51 * coverage * _SpeckBright * saturate(_FarReach / 0.7) * VindCapSpeckle(xy, footprint, 0.56 * coverage, 1120));
+                    }
 
                     // Specks in the 300-700 m blend are shaded like small breaking waves (slope of the speck field along
                     // the wind from one sample a little upwind: bright front half, grey back half, dark face ahead).
@@ -1167,8 +1284,8 @@
                     }
                 }
 
-                // Surf on top of the whitecaps (independent of the whitecap switch; needs swell and the coast map).
-                [branch] if (_Surf > 0.001 && _CoastOn > 0.5 && _SwellHeight > 0.01)
+                // Surf on top of the whitecaps (independent of the whitecap switch; needs swell or wind waves and the coast map).
+                [branch] if (_Surf > 0.001 && _CoastOn > 0.5 && _SurfHeight > 0.15)
                 {
                     float surf = saturate(SurfFoam(xy, footprint) * _Surf);
                     alpha = alpha + surf * 0.85 * (1 - alpha);

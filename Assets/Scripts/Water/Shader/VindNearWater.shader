@@ -1,5 +1,7 @@
 // Vind real-waves step 3: Juno's water shader (ModTools content, unchanged apart from this) with Vind's 3D waves near the
 // camera, drawn on the near sea tiles only (NearWaves.cs). The passes include VindNearWaterPass.cginc.
+// Only Juno's 4 tessellated SubShaders (NearWaves.MatchLod maps its others onto them; global LOD under 510: Juno's water),
+// with one lighting level and one ripple mode: ~1,870 fragment variants took ~25 min to build each time the code changed.
 Shader "Vind/NearWater" 
 {
     Properties
@@ -59,6 +61,9 @@ Shader "Vind/NearWater"
 
             Blend Off
             ZWrite On
+            // Marks the pixels the 3D water drew (bit 7; WhitecapsSea shades only those on these tiles, not hulls below its
+            // lifted sheet: a second, navy waterline on hulls, user 118-120).
+            Stencil { Ref 128 WriteMask 128 Comp Always Pass Replace }
             ZTest LEqual
             Cull Off
 
@@ -68,16 +73,16 @@ Shader "Vind/NearWater"
             #pragma fragment frag
             #pragma hull hull
             #pragma domain domain
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodynlightmap nodirlightmap novertexlight
             #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDBASE 1
             #define REFRACTION 1
@@ -107,13 +112,14 @@ Shader "Vind/NearWater"
             #pragma hull hull
             #pragma domain domain
             #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDADD 1
             #define WAVES 1
@@ -149,6 +155,9 @@ Shader "Vind/NearWater"
 
             Blend Off
             ZWrite On
+            // Marks the pixels the 3D water drew (bit 7; WhitecapsSea shades only those on these tiles, not hulls below its
+            // lifted sheet: a second, navy waterline on hulls, user 118-120).
+            Stencil { Ref 128 WriteMask 128 Comp Always Pass Replace }
             ZTest LEqual
             Cull Off
 
@@ -158,16 +167,16 @@ Shader "Vind/NearWater"
             #pragma fragment frag
             #pragma hull hull
             #pragma domain domain
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodynlightmap nodirlightmap novertexlight
             #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDBASE 1
             #define REFRACTION 1
@@ -193,13 +202,14 @@ Shader "Vind/NearWater"
             #pragma hull hull
             #pragma domain domain
             #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDADD 1
             #define WAVES 1
@@ -230,6 +240,9 @@ Shader "Vind/NearWater"
 
             Blend Off
             ZWrite On
+            // Marks the pixels the 3D water drew (bit 7; WhitecapsSea shades only those on these tiles, not hulls below its
+            // lifted sheet: a second, navy waterline on hulls, user 118-120).
+            Stencil { Ref 128 WriteMask 128 Comp Always Pass Replace }
             ZTest LEqual
             Cull Off
 
@@ -239,16 +252,16 @@ Shader "Vind/NearWater"
             #pragma fragment frag
             #pragma hull hull
             #pragma domain domain
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodynlightmap nodirlightmap novertexlight
             #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDBASE 1
             #define REFLECTION 1
@@ -277,13 +290,14 @@ Shader "Vind/NearWater"
             #pragma hull hull
             #pragma domain domain
             #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDADD 1
             #define WAVES 1
@@ -314,6 +328,9 @@ Shader "Vind/NearWater"
 
             Blend Off
             ZWrite On
+            // Marks the pixels the 3D water drew (bit 7; WhitecapsSea shades only those on these tiles, not hulls below its
+            // lifted sheet: a second, navy waterline on hulls, user 118-120).
+            Stencil { Ref 128 WriteMask 128 Comp Always Pass Replace }
             ZTest LEqual
             Cull Off
 
@@ -323,16 +340,16 @@ Shader "Vind/NearWater"
             #pragma fragment frag
             #pragma hull hull
             #pragma domain domain
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodynlightmap nodirlightmap novertexlight
             #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDBASE 1
             #define WAVES 1
@@ -357,340 +374,17 @@ Shader "Vind/NearWater"
             #pragma hull hull
             #pragma domain domain
             #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
+            #define WATER_NORMAL_MAPS_BLENDED 1   // build time (user): Juno's full ripple blending only, not its 3 modes
+            #pragma multi_compile_fragment __ UNDERWATER
             #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
+            #define SR_LIGHTING_HIGH 1   // build time (user): one lighting level, not Juno's 3 (its Low / Medium players get High here)
             //#pragma enable_d3d11_debug_symbols
 
             #pragma target 4.6
+            #pragma only_renderers d3d11   // Windows only: the Mac (Metal) tessellation variants took over 30 min to build; NearWaves stays off where unsupported
             
             #define UNITY_PASS_FORWARDADD 1
             #define WAVES 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-    }
-
-    SubShader
-    {
-        // Refraction and Reflection
-        Lod 400
-
-        Tags
-        {
-            "IgnoreProjector" = "True"
-            "Queue" = "Transparent-50"
-            "RenderType" = "Transparent"
-        }
-        
-        // The GrabPass is handled manually with a command buffer.
-        // This was done because this GrabPass was causing the SetPass calls to skyrocket.
-        ////GrabPass{ "_WaterRefractionTexture" }
-
-        Pass 
-        {
-            Tags 
-            { 
-                "LightMode" = "ForwardBase"
-            }
-
-            Blend Off
-            ZWrite On
-            ZTest LEqual
-            Cull Off
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdbase
-            #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDBASE 1
-            #define REFRACTION 1
-            #define REFLECTION 1
-            #if UNDERWATER
-                #undef REFLECTION
-            #endif
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-
-        Pass 
-        {
-            Tags { "LightMode" = "ForwardAdd" }
-
-            Blend One One
-            ZWrite Off
-            ZTest LEqual
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDADD 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-    }
-
-    SubShader
-    {
-        // Refraction but NO Reflection
-        Lod 300
-
-        Tags
-        {
-            "IgnoreProjector" = "True"
-            "Queue" = "Transparent-50"
-            "RenderType" = "Transparent"
-        }
-
-        // The GrabPass is handled manually with a command buffer.
-        // This was done because this GrabPass was causing the SetPass calls to skyrocket.
-        ////GrabPass{ "_WaterRefractionTexture" }
-
-        Pass 
-        {
-            Tags 
-            { 
-                "LightMode" = "ForwardBase"
-            }
-
-            Blend Off
-            ZWrite On
-            ZTest LEqual
-            Cull Off
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdbase
-            #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDBASE 1
-            #define REFRACTION 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-
-        Pass 
-        {
-            Tags { "LightMode" = "ForwardAdd" }
-
-            Blend One One
-            ZWrite Off
-            ZTest LEqual
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdadd
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDADD 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-    }
-
-    SubShader
-    {
-        // Reflection but NO Refraction
-        Lod 200
-
-        Tags
-        {
-            "Queue" = "Geometry+100"
-            "RenderType" = "Opaque"
-        }
-            
-        Pass 
-        {
-            Tags 
-            { 
-                "LightMode" = "ForwardBase"
-            }
-
-            Blend Off
-            ZWrite On
-            ZTest LEqual
-            Cull Off
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdbase
-            #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDBASE 1
-            #define REFLECTION 1
-            #if UNDERWATER
-                #undef REFLECTION
-            #endif
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-
-        Pass 
-        {
-            Tags { "LightMode" = "ForwardAdd" }
-
-            Blend One One
-            ZWrite Off
-            ZTest LEqual
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdadd_fullshadows
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDADD 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-    }
-        
-    SubShader
-    {
-        // NO Refraction OR Reflection
-        Lod 100
-
-        Tags
-        {
-            "Queue" = "Geometry+100"
-            "RenderType" = "Opaque"
-        }
-
-        Pass 
-        {
-            Tags 
-            { 
-                "LightMode" = "ForwardBase"
-            }
-
-            Blend Off
-            ZWrite On
-            ZTest LEqual
-            Cull Off
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdbase
-            #pragma multi_compile __ TERRAIN_ATMOSPHERE
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ BLEND_SCALED_SPACE
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDBASE 1
-
-            #include "VindNearWaterPass.cginc"
-
-            ENDCG
-        }
-
-        Pass 
-        {
-            Tags { "LightMode" = "ForwardAdd" }
-
-            Blend One One
-            ZWrite Off
-            ZTest LEqual
-
-            CGPROGRAM
-
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_fwdadd_fullshadows
-            #pragma multi_compile __ WATER_NORMAL_MAPS_BLENDED_FAST WATER_NORMAL_MAPS_BLENDED
-            #pragma multi_compile __ UNDERWATER
-            #pragma shader_feature WATER_MOVEMENT_BI_DIRECTIONAL WATER_MOVEMENT_OPPOSING_BI_DIRECTIONAL WATER_MOVEMENT_OMNI_DIRECTIONAL
-            #pragma multi_compile SR_LIGHTING_LOW SR_LIGHTING_MEDIUM SR_LIGHTING_HIGH
-            //#pragma enable_d3d11_debug_symbols
-
-            //#pragma target 3.5 // 3.5 adds instancing which cause the shader to be excluded on Adreno 3xx GPUs
-            #pragma require derivatives interpolators10 interpolators15 samplelod fragcoord mrt4 integers 2darray
-            
-            #define UNITY_PASS_FORWARDADD 1
 
             #include "VindNearWaterPass.cginc"
 

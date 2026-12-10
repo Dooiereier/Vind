@@ -22,7 +22,7 @@ namespace Weather
 
         /// <summary>
         /// Steady wind (no 400 m gusts, no turbulence) at <paramref name="planetPosition"/> (planet frame, as INode.Position) at
-        /// game time <paramref name="time"/>: the same model and settings the craft feel. Never asks the linked weather source (no feedback loop).
+        /// game time <paramref name="time"/>: the same model and settings the craft feel, without thermals. Never asks the linked weather source (no feedback loop).
         /// <paramref name="velocity"/>: air motion relative to the ground in planet-frame axes, m/s (includes hill lift, small at
         /// cloud height). <paramref name="eastSpeed"/> / <paramref name="northSpeed"/>: horizontal part, m/s, east = the way
         /// the ground turns, north = Juno's compass north. False (and zero wind) without a planet or atmosphere, or with the link switched off in Weather's Advanced Settings window.

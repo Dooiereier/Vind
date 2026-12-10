@@ -70,7 +70,7 @@ namespace Weather
                 _text.text = "Live wave heights (debug)"
                     + "\nFine tile " + LiveWaves.Length(0).ToString("0") + " m: Hs " + LiveWaves.Hs(0).ToString("0.00") + " m, sideways up to " + LiveWaves.MaxShift(0).ToString("0.00") + " m"
                     + "\nMedium tile " + LiveWaves.Length(1).ToString("0") + " m: Hs " + LiveWaves.Hs(1).ToString("0.00") + " m, sideways up to " + LiveWaves.MaxShift(1).ToString("0.00") + " m"
-                    + "\nFully grown wind sea at " + u.ToString("0.0") + " m/s: Hs about " + (0.21f * u * u / 9.81f).ToString("0.00") + " m"
+                    + WindSeaLine(u)
                     + "\nSwell (3 Gerstner waves, " + WeatherSettings.Instance.SwellLengthNow.ToString("0") + " m): Hs " + SwellWaves.Hs.ToString("0.00") + " m"
                     + "\nUnder the camera: wind waves " + wind.ToString("+0.00;-0.00") + " m, swell " + swell.y.ToString("+0.00;-0.00") + " m";
             }
@@ -144,6 +144,15 @@ namespace Weather
             var image = rect.gameObject.AddComponent<RawImage>();
             image.raycastTarget = false;
             return image;
+        }
+
+        // The growth law at the camera (WindSea): wave wind, fetch, peak length and speed, height.
+        private static string WindSeaLine(float wind)
+        {
+            float u = NearWaves.WaveWind(wind, NearWaves.WaveMinWind), fetch = NearWaves.WaveFetch;
+            float a = WindSea.Age(u, fetch, wind);
+            return "\nWind sea at " + u.ToString("0.0") + " m/s, fetch " + (fetch >= 1e6f ? "open sea" : (fetch / 1000).ToString("0.0") + " km")
+                + ": peak " + WindSea.PeakLength(u, fetch, wind).ToString("0.0") + " m at " + (a * u).ToString("0.0") + " m/s, Hs about " + WindSea.Hs(u, fetch, wind).ToString("0.00") + " m";
         }
     }
 }

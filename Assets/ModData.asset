@@ -23,6 +23,7 @@ MonoBehaviour:
   _otherAssets:
   - {fileID: 7200000, guid: 893e3c08945e46098bd6884833d9f5c5, type: 3}
   - {fileID: 4800000, guid: ffa7b0583eeb46739449f157d22dcf5c, type: 3}
+  - {fileID: 4800000, guid: 9ab6a264c852599459440533699bac1d, type: 3}
   - {fileID: 7200000, guid: 5be1330b23cc4f15a3c45c509650a8e5, type: 3}
   - {fileID: 4800000, guid: 8a52976973a24345aecc88aa80de3ae6, type: 3}
   - {fileID: 4800000, guid: cad5cce6b3847a540b706efce30fdd27, type: 3}

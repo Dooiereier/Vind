@@ -5,19 +5,97 @@ namespace Weather
     using UnityEngine;
 
     /// <summary>
-    /// Real-waves step 3 (Drafts/real-waves-plan.md; Stock water "3D waves near camera", off by default): the sea tiles near the
+    /// Real-waves step 3 (Drafts/real-waves-plan.md; Stock water "Water quality" Off / Low / Medium / High): the sea tiles near the
     /// camera are drawn with Vind/NearWater, Juno's own water shader with Vind's waves added (VindNearWaterPass.cginc): the
     /// live-wave heights (both tiles, part of their sideways movement) and the swell's Gerstner waves, smaller in the lee and
-    /// behind land. Full up to FadeStart from the camera, flat from FadeEnd, Juno's sine waves faded in instead; the swap
-    /// reaches one tile (~1 km) beyond FadeEnd, so every tile at the swap edge is plain Juno water. Decided per draw in the
-    /// DrawQuads hook (WhitecapLayer.DrawWater), so Juno's tile rebuilds cannot undo it.
+    /// behind land. Full up to FadeStart from the camera, flat from FadeEnd. Every sea tile is swapped (a swap edge showed as a
+    /// hard, tile-shaped line: Juno's far tiles kept their striped sine waves, user), so the far water looks the same
+    /// everywhere. Decided per draw in the DrawQuads hook (WhitecapLayer.DrawWater), so Juno's tile rebuilds cannot undo it.
     /// </summary>
     public static class NearWaves
     {
-        public const float FadeStart = 1000, FadeEnd = 2500;
-        private const float SwapRange = FadeEnd + 1000;
-        private const float Choppy = 0.6f;               // share of the wind waves' sideways movement (sharper crests)
-        private const float TessellationEdge = 12;       // Juno's 50: finer near the camera for 2-5 m wave detail
+        /// <summary>Share of the wind waves' sideways movement used (also the lasting foam's squeeze, LiveWaves).</summary>
+        public static float ChoppyShare => Choppy;
+
+        /// <summary>The whitecap share the near water draws (Monahan x Whitecap amount, 0 with whitecaps off), last frame.</summary>
+        public static float CapShare { get; private set; }
+
+        private const float Choppy = 1.3f;               // share of the wind waves' sideways movement (sharper crests: 0.6 and 1 left them round, user 92 / 95)
+
+        /// <summary>Least wave wind near coasts, m/s: at 0 wind low waves everywhere, only slightly higher out at sea (user;
+        /// 2.4 near coasts / 5 offshore was too rough for a calm sea, 121 / 122; halved to 0.75 / 1.25 it was far too glassy,
+        /// so calm seas are slowed instead, LiveWaves.WaveClock). Whitecaps, whitecap size and the lee still use the real wind.</summary>
+        public const float MinWaveWind = 1.5f;
+
+        /// <summary>
+        /// Leftover waves of the open ocean: the waves' least wind grows from MinWaveWind within OffshoreStartKm of land to
+        /// OffshoreMinWind at OffshoreFullKm (smoothstep in the distance to land) and joins the real wind as
+        /// sqrt(wind^2 + least^2) (WaveWind), so it only matters in calm; above it the fetch / lee scaling makes the open sea
+        /// pull ahead of coasts as the wind grows. The wind itself, the whitecaps and the surf keep the real wind; ripple
+        /// roughness follows the real wind too (LiveWaves.RoughFactor). Kept in step with the shaders' _VindMinWave / _MinWave
+        /// ramps (VIND_OFFSHORE_*, OFFSHORE_*).
+        /// </summary>
+        public const float OffshoreMinWind = 2.5f, OffshoreStartKm = 0.5f, OffshoreFullKm = 8f;
+
+        /// <summary>The wind the waves grow from, m/s (WindSea.Wind: max(wind, least); in calm √(wind² + least²)).</summary>
+        public static float WaveWind(float wind, float least) => WindSea.Wind(wind, least);
+
+        private static float _waveFetch = float.NaN;
+        private static int _waveFetchFrame = -1;
+
+        /// <summary>Wind fetch where the camera is, m (coast map; NaN: open sea or no map = fully grown); follows changes at
+        /// most x1.65 per second (in log), so the spectrum changes gently.</summary>
+        public static float WaveFetch
+        {
+            get
+            {
+                if (_waveFetchFrame != Time.frameCount)
+                {
+                    _waveFetchFrame = Time.frameCount;
+                    float target = CoastMap.WindFetchAt(WhitecapLayer.CameraXY);
+                    target = float.IsNaN(target) ? 2e6f : Mathf.Clamp(target, 50, 2e6f);
+                    _waveFetch = float.IsNaN(_waveFetch) ? target
+                        : Mathf.Exp(Mathf.MoveTowards(Mathf.Log(_waveFetch), Mathf.Log(target), 0.5f * Time.unscaledDeltaTime));
+                }
+
+                return _waveFetch;
+            }
+        }
+
+        private static float _waveMinWind = MinWaveWind;
+        private static int _waveMinFrame = -1;
+
+        /// <summary>The waves' least wind where the camera is (the live-wave spectrum is made for it; the shaders scale the
+        /// waves down from it towards coasts), m/s; moves at most 0.5 m/s per second, so the spectrum changes gently.</summary>
+        public static float WaveMinWind
+        {
+            get
+            {
+                if (_waveMinFrame != Time.frameCount)
+                {
+                    _waveMinFrame = Time.frameCount;
+                    float km = LandMask.LandDistanceKm(WhitecapLayer.CameraXY);
+                    float target = float.IsNaN(km) ? MinWaveWind : MinWindAt(km);
+                    _waveMinWind = Mathf.MoveTowards(_waveMinWind, target, 0.5f * Time.unscaledDeltaTime);
+                }
+
+                return _waveMinWind;
+            }
+        }
+
+        /// <summary>The waves' least wind at a distance from land, km.</summary>
+        public static float MinWindAt(float landKm) =>
+            Mathf.Lerp(MinWaveWind, OffshoreMinWind, Mathf.SmoothStep(0, 1, Mathf.InverseLerp(OffshoreStartKm, OffshoreFullKm, landKm)));
+
+        // Water quality levels 1 Low, 2 Medium, 3 High (index 0 unused): tessellation edge near the camera (px; Juno's 50), most
+        // cuts per edge, how far the fine 40 m tile moves the mesh (m; beyond it shading only), 3D waves full up to / flat from
+        // (m). Every level skips off-screen patches (same picture). WaterBench quality_* states. Not done: skipping wave back
+        // sides (Cull Back, -0.2 ms at 2 m in the bench): in game a straight seam between tiles showed with it (user, 43.png).
+        private static readonly float[] Edge = { 0, 32, 20, 12 };
+        private static readonly float[] MaxCuts = { 0, 16, 32, 32 };
+        private static readonly float[] FineReach = { 0, 1, 300, 2500 };
+        private static readonly float[] Full = { 0, 600, 1000, 1000 };
+        private static readonly float[] Flat = { 0, 1200, 2000, 2500 };
         private const string ShaderPath = "Assets/Scripts/Water/Shader/VindNearWater.shader";
         private const string BlendLookup = "_distanceBlendLookup";
         private static readonly Dictionary<Material, Material> Materials = new Dictionary<Material, Material>();
@@ -79,10 +157,15 @@ namespace Weather
                 return material;
             }
 
-            var bounds = mesh.bounds;
-            Vector3 center = matrix.MultiplyPoint3x4(bounds.center);
-            float radius = Vector3.Scale(bounds.extents, matrix.lossyScale).magnitude;
-            if (Vector3.Distance(cam.transform.position, center) - radius > SwapRange)
+            // A global shader LOD limit under 510 leaves Vind/NearWater no SubShader (only tessellated ones): Juno's water.
+            if (Shader.globalMaximumLOD > 0 && Shader.globalMaximumLOD < 510)
+            {
+                return material;
+            }
+
+            // Vind/NearWater leaves out Juno's blend into the scaled-space planet (seen from high up only; the keyword doubled
+            // the shader's build time), so above it the tiles keep Juno's material: decided once per frame by camera height.
+            if (!VindAtHeight(material))
             {
                 return material;
             }
@@ -97,6 +180,8 @@ namespace Weather
                     return material;
                 }
             }
+
+            MatchLod(material.shader);
 
             if (!Materials.TryGetValue(material, out var near) || near == null)
             {
@@ -237,6 +322,41 @@ namespace Weather
             }
         }
 
+        private static readonly Dictionary<string, int> CameraDraws = new Dictionary<string, int>();
+        private static float _nextCameraLog = 20;
+        private static int _cameraLogs;
+
+        /// <summary>
+        /// Diagnostics (in-game frame time far above the editor bench, user): which cameras draw the 3D tiles and whether they
+        /// cast shadows, logged three times, 20 s apart (null camera = Unity draws the tile in every camera that sees the layer).
+        /// </summary>
+        public static void NoteDraw(Camera camera, UnityEngine.Rendering.ShadowCastingMode shadows)
+        {
+            if (_cameraLogs >= 3)
+            {
+                return;
+            }
+
+            string key = (camera != null ? camera.name : "null (all cameras)") + ", shadows " + shadows;
+            CameraDraws.TryGetValue(key, out int n);
+            CameraDraws[key] = n + 1;
+            if (Time.unscaledTime < _nextCameraLog)
+            {
+                return;
+            }
+
+            _nextCameraLog = Time.unscaledTime + 20;
+            _cameraLogs++;
+            var sb = new System.Text.StringBuilder(Mod.LogPrefix + "3D water draws since last note (Water quality " + Quality + "): ");
+            foreach (var kv in CameraDraws)
+            {
+                sb.Append(kv.Key).Append(" = ").Append(kv.Value).Append("; ");
+            }
+
+            Debug.Log(sb.ToString());
+            CameraDraws.Clear();
+        }
+
         /// <summary>Frees the materials (switch off, leaving the flight).</summary>
         public static void Clear()
         {
@@ -257,11 +377,24 @@ namespace Weather
 
             Materials.Clear();
             Refreshed.Clear();
+            BoatWaves.Clear();
         }
 
         /// <summary>Once per frame: drop the materials when switched off.</summary>
         public static void Update()
         {
+            // Juno's sine waves back (ApplyToJuno no longer runs while the sea effects are off).
+            if (!On && _flattened != null)
+            {
+                if (_junoAmplitude > 0)
+                {
+                    _flattened.SetFloat("_WaveAmplitude", _junoAmplitude);
+                }
+
+                _flattened = null;
+                _junoAmplitude = -1;
+            }
+
             if (!On && Materials.Count > 0)
             {
                 foreach (var m in Materials.Values)
@@ -277,12 +410,36 @@ namespace Weather
             }
         }
 
+        // Juno picks its water's reflection / refraction set by the shader's LOD (WaterQualitySettings sets maximumLOD on its
+        // water shader: 540 tessellated + refraction + reflection .. 100 neither; 400-100 = the same sets untessellated). Ours
+        // takes the same set, always tessellated: unlimited, it drew reflection and refraction Juno had switched off (and their
+        // stale textures). A limit on all shaders (Shader.globalMaximumLOD) below 510 would drop our 3D waves: logged once.
+        private static void MatchLod(Shader juno)
+        {
+            int lod = juno != null ? juno.maximumLOD : -1;
+            // Juno's 4 non-tessellated SubShaders (LOD 400 / 300 / 200 / 100) onto our tessellated ones with the same reflection /
+            // refraction set (540 / 530 / 520 / 510); ours has no others (build time).
+            int want = lod < 0 || lod >= 540 ? -1 : lod >= 510 ? lod : 500 + 10 * Mathf.Clamp(lod / 100, 1, 4);
+            if (_shader.maximumLOD != want)
+            {
+                _shader.maximumLOD = want;
+            }
+
+            if (!_loggedLod)
+            {
+                _loggedLod = true;
+                Debug.Log(Mod.LogPrefix + "3D waves: Juno water shader maximumLOD " + lod + ", global " + Shader.globalMaximumLOD + ", ours " + want
+                    + (Shader.globalMaximumLOD > 0 && Shader.globalMaximumLOD < 510 ? " (global limit below 510: Juno's water, no 3D waves)" : ""));
+            }
+        }
+
         // Juno's material state (it updates its own every frame), then Vind's wave inputs.
         private static void Refresh(Material juno, Material near)
         {
             near.CopyPropertiesFromMaterial(juno);
             near.shaderKeywords = juno.shaderKeywords;
             near.renderQueue = juno.renderQueue;
+            JunoRipples.ApplyTo(near);   // the Juno ripples setting on the material actually drawn (user: it had no effect)
             var lookup = juno.GetVectorArray(BlendLookup);
             if (lookup != null && lookup.Length > 0)
             {
@@ -354,10 +511,12 @@ namespace Weather
 
             // The sea layer's own inputs (noise texture, sea shape, speeds, coast bending), so the swell matches its swell lines.
             var layer = WhitecapLayer.LayerMaterial;
+            float windAngle = 0;
             if (layer != null)
             {
                 near.SetTexture("_VindNoiseTex", layer.GetTexture("_NoiseTex"));
                 near.SetVector("_VindSea", new Vector4(layer.GetFloat("_Choppy"), layer.GetFloat("_RealSpeed"), layer.GetFloat("_CoastEffect"), layer.GetFloat("_FoamDrift")));
+                windAngle = layer.GetFloat("_WindAngle");   // whitecap streaks along the wind
             }
 
             if (coast && CoastMap.Texture != null)
@@ -366,10 +525,34 @@ namespace Weather
             }
 
             float u = s.SurfaceWindSpeed.Value, lee = Mathf.Max(s.LeeLength.Value, 0.05f);
-            // Crest whitecaps from ~9 kts like the sea layer's, only when Whitecaps are on.
-            float foam = s.Whitecaps.Value == 1 ? Mathf.Clamp01((u - 4.5f) / 6) * 0.9f : 0;
-            near.SetVector("_VindFoam", new Vector4(foam, 0.21f * u * u / 9.81f, 0, 0));
-            near.SetVector("_VindLee", new Vector4(Mathf.Max(224 * u * u * lee, 200), 30 * Mathf.Max(s.SwellLengthNow, 150) * lee, 0, 0));
+            // Crest whitecaps: the sea layer's white share (Monahan, 9-12 kts fade-in, at most 12 %, Whitecap amount), only when
+            // Whitecaps are on, so near and far whitecaps match where they hand over.
+            // Whitecap amount 0 = none at all (the 0.3 % floor kept a few, user).
+            float foam = s.Whitecaps.Value == 1 && u >= WhitecapLayer.OnsetSpeed && s.WhitecapAmount.Value > 0.001f
+                ? Mathf.Clamp(3.84e-6f * Mathf.Pow(u, 3.41f) * s.WhitecapAmount.Value, 0.003f, 0.12f) * Mathf.SmoothStep(0, 1, Mathf.InverseLerp(WhitecapLayer.OnsetSpeed, WhitecapLayer.FullSpeed, u))
+                : 0;
+            CapShare = foam;
+            float uw = WaveWind(u, WaveMinWind);   // wave size: with the leftover waves here
+            // Leftover-wave ramp: real wind, the live waves' spectrum wind, least wind near coasts / far offshore; the land map
+            // (B: distance to land) for how far offshore each place is.
+            near.SetVector("_VindMinWave", new Vector4(u, LiveWaves.SpectrumWind(uw), MinWaveWind, OffshoreMinWind));
+            bool landMap = LandMask.Texture != null;
+            if (landMap)
+            {
+                near.SetTexture("_VindLandMask", LandMask.Texture);
+            }
+
+            near.SetVector("_VindLandOrigin", landMap ? new Vector4(LandMask.Origin.x, LandMask.Origin.y, LandMask.Size, 0) : Vector4.zero);
+            float seaHs = WindSea.Hs(uw, WaveFetch, u) * s.LiveStrength.Value / 100f;   // the wind sea here (fetch-limited)
+            near.SetVector("_VindFoam", new Vector4(foam, seaHs, windAngle, 0));   // crests against the scaled sea
+            // Whitecap brightness and Distant whitecaps sliders, whitecap size (bigger in strong wind), as the sea layer's.
+            near.SetVector("_VindCaps", new Vector4(s.SpeckBrightness.Value, WhitecapLayer.FarCapReach, Mathf.Lerp(0.8f, 1.4f, Mathf.SmoothStep(0, 1, Mathf.InverseLerp(6, 20, u))), 0));
+            // Surf: Surf slider, the breaking height (swell and wind waves, WhitecapLayer.SurfHeight) and each one's share of it.
+            float surfHeight = WhitecapLayer.SurfHeight, swellHs = 1.5f * Mathf.Max(s.SwellHeightNow, 0);
+            float windHs = seaHs;
+            near.SetVector("_VindSurf", new Vector4(s.Surf.Value, surfHeight, swellHs / Mathf.Max(surfHeight, 0.01f), windHs / Mathf.Max(surfHeight, 0.01f)));
+            near.SetVector("_VindLee", new Vector4(WindSea.ScaleFetch(uw, WaveFetch, u, lee),   // fetch the wind sea is scaled against (leftover waves too: bays stay calm)
+                 60 * Mathf.Max(s.SwellLengthNow, 150) * lee, 0, 0));
         }
     }
 }

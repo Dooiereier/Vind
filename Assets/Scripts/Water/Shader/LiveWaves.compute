@@ -7,6 +7,7 @@
 #pragma kernel FftColumns
 #pragma kernel Normals
 #pragma kernel Displace
+#pragma kernel Foam
 
 #define PI 3.14159265
 
@@ -17,10 +18,18 @@ float _Length;          // tile size, m
 float _Time;            // s
 float _SlopeScale;      // scales the slopes to the target mean square slope
 Texture2D<float4> _H0;  // initial spectrum: xy = h0(k), zw = conj(h0(-k))
+Texture2D<float4> _H0Prev;  // the spectrum before the last rebuild, faded out (LiveWaves.Run)
+float _H0Blend;         // 0 = previous only, 1 = new only
+float _H0RatioS, _H0RatioH;   // previous / new slope and height scales
 float _ViewRange;        // m: height shown as full black / white in the debug view
 RWTexture2D<float4> _Out;
 RWTexture2D<float4> _Out2;
 Texture2D<float4> _In;
+float _Choppy;          // share of the sideways movement the 3D water uses (NearWaves.ChoppyShare)
+float _FoamBias;        // Jacobian below which foam is made (LiveWaves.UpdateFoam steers it to the whitecap share)
+float _FoamDecay;       // what is left of the foam after this frame
+Texture2D<float4> _FoamPrev;
+RWTexture2D<float2> _FoamOut;
 
 // Slopes in k-space: xy = i kx h(k,t), zw = i ky h(k,t) (complex each).
 [numthreads(8, 8, 1)]
@@ -35,14 +44,18 @@ void Spectrum(uint3 id : SV_DispatchThreadID)
     // h = h0 e^{-iwt} + conj(h0(-k)) e^{+iwt}: each wave e^{i(k.x - wt)} travels along k, i.e. with the wind. Tessendorf's
     // e^{+iwt} form (used before) ran the whole pattern against the wind (user: "moves in the opposite direction").
     float c = cos(w * _Time), s = -sin(w * _Time);
-    float4 h0 = _H0[id.xy];
-    float2 h = float2(h0.x * c - h0.y * s, h0.x * s + h0.y * c) + float2(h0.z * c + h0.w * s, -h0.z * s + h0.w * c);
+    float4 h0 = _H0[id.xy], hp0 = _H0Prev[id.xy];
+    float2 hNew = float2(h0.x * c - h0.y * s, h0.x * s + h0.y * c) + float2(h0.z * c + h0.w * s, -h0.z * s + h0.w * c);
+    float2 hOld = float2(hp0.x * c - hp0.y * s, hp0.x * s + hp0.y * c) + float2(hp0.z * c + hp0.w * s, -hp0.z * s + hp0.w * c);
+    float2 h = lerp(hOld * _H0RatioS, hNew, _H0Blend);
     // i * kx * h = (-kx h.im, kx h.re)
     _Out[id.xy] = float4(-k.x * h.y, k.x * h.x, -k.y * h.y, k.y * h.x);
-    // Height and sideways displacement D = -i k/|k| h (Tessendorf choppy waves). Both transforms give real results, so two
-    // are packed in one complex field: h + i Dx = (1 + kx/|k|) h; Dz = (kz/|k|) (h.im, -h.re).
+    // Height and sideways displacement D = +i k/|k| h: with this inverse transform (e^{+ikx}) that moves points toward the
+    // crests. Tessendorf's -i form pushed them away (round lumps, folded troughs, user 114 / 115). Both transforms give real
+    // results, so two are packed in one complex field: h + i Dx = (1 - kx/|k|) h; Dz = (kz/|k|) (-h.im, h.re).
     float2 kn = kl > 1e-6 ? k / kl : 0;
-    _Out2[id.xy] = float4((1 + kn.x) * h, kn.y * float2(h.y, -h.x));
+    float2 hh = lerp(hOld * _H0RatioH, hNew, _H0Blend);
+    _Out2[id.xy] = float4((1 - kn.x) * hh, kn.y * float2(-hh.y, hh.x));
 }
 
 float2 Mul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -103,4 +116,21 @@ void Displace(uint3 id : SV_DispatchThreadID)
     _Out[id.xy] = float4(dx, h, dz, 0);
     float g = saturate(0.5 + 0.5 * h / max(_ViewRange, 0.01));
     _Out2[id.xy] = float4(g, g, g, 1);
+}
+
+// Lasting foam (LiveWaves.UpdateFoam): _In = this tile's displacement map, _FoamPrev = last frame's foam. Jacobian of the
+// sideways movement from the neighbours (central differences): below _FoamBias the surface is squeezed at a breaking crest
+// and foam is made there (g = now), else the old foam fades (r = lasting, kept as the larger of both).
+[numthreads(8, 8, 1)]
+void Foam(uint3 id : SV_DispatchThreadID)
+{
+    uint n = (uint)_N, m = n - 1;
+    float4 xp = _In[uint2((id.x + 1) & m, id.y)], xm = _In[uint2((id.x + m) & m, id.y)];
+    float4 yp = _In[uint2(id.x, (id.y + 1) & m)], ym = _In[uint2(id.x, (id.y + m) & m)];
+    float k = _Choppy * (float)n / (2 * _Length);
+    float jxx = k * (xp.x - xm.x), jyy = k * (yp.z - ym.z), jxy = k * (yp.x - ym.x), jyx = k * (xp.z - xm.z);
+    float jac = (1 + jxx) * (1 + jyy) - jxy * jyx;
+    float made = saturate((_FoamBias - jac) / 0.15);
+    float last = max(_FoamPrev[id.xy].x * _FoamDecay, made);
+    _FoamOut[id.xy] = float2(last, made);
 }

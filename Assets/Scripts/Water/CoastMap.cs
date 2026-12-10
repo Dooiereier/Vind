@@ -48,6 +48,7 @@ namespace Weather
         private static float _angle = float.NaN, _length, _windAngle, _wakeScale;
         private static volatile bool _working;
         private static Color[] _result, _resultFetch, _resultMinus;
+        private static Color[] _fetchCpu;   // the current fetch map's pixels (R: wind fetch, km), for WindFetchAt
 
         // Staged upload: a finished map goes to the GPU one texture per frame (3 frames), then replaces the current one; all
         // three in one frame (~16 MB) made a hitch at every rebuild (independent review).
@@ -80,6 +81,27 @@ namespace Weather
 
         /// <summary>Fetch textures (km) of the current and previous maps.</summary>
         public static Texture2D Fetch => _fetch;
+
+        /// <summary>Wind fetch at an anchor-frame point, m (open water upwind; open sea beyond the map: over 1000 km); NaN off the
+        /// map, on land or without one.</summary>
+        public static float WindFetchAt(Vector2 xy)
+        {
+            var px = _fetchCpu;
+            if (px == null || _fetch == null)
+            {
+                return float.NaN;
+            }
+
+            var c = (xy - Origin) / Size * Cells;
+            int x = (int)c.x, y = (int)c.y;
+            if (c.x < 0 || c.y < 0 || x >= Cells || y >= Cells)
+            {
+                return float.NaN;
+            }
+
+            float km = px[y * Cells + x].r;
+            return km > 0 ? km * 1000 : float.NaN;
+        }
 
         public static Texture2D PreviousFetch => _previousFetch;
 
@@ -154,6 +176,7 @@ namespace Weather
             if (planet != _planet || anchorVersion != _anchorVersion)
             {
                 _texture = _previous = _fetch = _previousFetch = _minus = _previousMinus = null; // another planet / unshifted frame
+                _fetchCpu = null;
             }
 
             _forceRebuild = false;
@@ -295,6 +318,7 @@ namespace Weather
         public static void Clear()
         {
             _texture = _previous = _fetch = _previousFetch = _minus = _previousMinus = null;
+            _fetchCpu = null;
             _stageMap = _stageFetch = _stageMinus = null;
             _stagePixels = _stageFetchPixels = _stageMinusPixels = null;
             _stageStep = -1;
@@ -590,7 +614,7 @@ namespace Weather
             // counted as ~1000 km, so the GPU's blend between a sheltered cell and an open one stayed "open" until the last few
             // metres and cut the crests off in a hard edge (user: "like 10 meters").
             var shelter = new double[n * n];
-            double shelterCap = 1.2 * 30 * Math.Max(length, 150) * Math.Max(_leeLength, 0.05);   // shader: full swell from 30 L x Lee length
+            double shelterCap = 1.2 * 60 * Math.Max(length, 150) * Math.Max(_leeLength, 0.05);   // shader: full swell from 60 L x Lee length
             for (int i = 0; i < shelter.Length; i++)
             {
                 shelter[i] = depth[i] > 0 ? Math.Min(bayShelter[i], shelterCap) : 0;
@@ -1676,7 +1700,7 @@ namespace Weather
             }
 
             double lee = Math.Max(_leeLength, 0.05);
-            double island = 0.35 + 0.65 * SmoothStep(150, 30 * Math.Max(length, 150) * lee, swellFetch);
+            double island = 0.35 + 0.65 * SmoothStep(150, 60 * Math.Max(length, 150) * lee, swellFetch);   // the shader's island shadow (WhitecapsCommon)
             double mainland = 0.03 + 0.97 * SmoothStep(150, 30000 * lee, swellFetch);
             return 1 + (Math.Min(1, mainland / island) - 1) * t * t * (3 - 2 * t);
         }
@@ -1740,6 +1764,8 @@ namespace Weather
         /// new 640 x 640 float textures every rebuild made memory clean-up hitches. Step 3 makes the new map current and the
         /// current one the previous, fading out over 3 s.
         /// </summary>
+        private static int _swapLogs;
+
         private static void StepUpload()
         {
             bool reuse = Blend >= 1;   // the previous map is no longer drawn
@@ -1761,9 +1787,16 @@ namespace Weather
                     _previousCenter = _builtCenter;
                     _texture = _stageMap;
                     _fetch = _stageFetch;
+                    _fetchCpu = _stageFetchPixels;
                     _minus = _stageMinus;
                     _builtCenter = _stageCenter;
                     _builtAt = Time.time;
+                    if (_swapLogs < 40)
+                    {
+                        _swapLogs++;
+                        Debug.Log(Mod.LogPrefix + "Coast map swapped in at frame " + Time.frameCount + ".");   // to match against glitch frames
+                    }
+
                     _stageMap = _stageFetch = _stageMinus = null;
                     _stagePixels = _stageFetchPixels = _stageMinusPixels = null;
                     _stageStep = -1;

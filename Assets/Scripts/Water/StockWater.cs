@@ -46,15 +46,18 @@ namespace Weather
                 "Live waves (test)", () => s.LiveWaves.Value == 1, on => s.SetAndSave(s.LiveWaves, on ? 1 : 0),
                 "Test: Vind's wind waves are made on the graphics card every frame from the wind (real wave motion), calm in the lee of land like the normal ones. Juno's own ripples are switched off meanwhile. Off by default."));
             g.Add(new ToggleModel(
-                "3D waves near camera", () => s.Waves3D.Value == 1, on => s.SetAndSave(s.Waves3D, on ? 1 : 0),
-                "Test: the sea within about 1.5 km of the camera really rises and falls with the wind waves and the swell, smaller in the lee of land. Farther out the water stays as it was. Off by default."));
-            g.Add(new ToggleModel(
                 "Live wave heights (debug)", () => s.LiveWaveDebug.Value == 1, on => s.SetAndSave(s.LiveWaveDebug, on ? 1 : 0),
                 "Test for real 3D waves later: works out the live waves' heights too and shows them on the left of the screen (grey pictures, mid grey = sea level) with their sizes and the swell's. Needs Live waves on. Off by default."));
-            var liveStrength = new SliderModel("Live wave strength", () => s.LiveStrength.Value, v => s.SetAndSave(s.LiveStrength, Mathf.RoundToInt(v / 5) * 5), 5, 200, false);
+            var liveStrength = new SliderModel("Wind wave strength", () => s.LiveStrength.Value, v => s.SetAndSave(s.LiveStrength, Mathf.RoundToInt(v / 5) * 5), 5, 200, false);
             liveStrength.ValueFormatter = v => (Mathf.RoundToInt(v / 5) * 5).ToString("0") + " %";
-            liveStrength.Tooltip = "Test: how steep the live waves are, % of a real sea at this wind. Lower = smoother, less glitter.";
+            liveStrength.Tooltip = "Test: how big and steep the live wind waves are, % of a real sea at this wind: their glitter and, with 3D waves, their height. The swell has its own slider (Swell height, Wave settings). Lower = smoother, less glitter.";
             g.Add(liveStrength);
+            g.Add(new ToggleModel(
+                "Calm sea look (test)", () => s.RippleFade.Value == 1, on => s.SetAndSave(s.RippleFade, on ? 1 : 0),
+                "Test: in little or no wind the small wind waves move at half speed and their shortest ripples are softened, so a calm sea stays textured but no longer flickers; true speed and full ripples from about 3 m/s wind. The swell always keeps its true speed. Off: the earlier look, everything at true speed. On by default."));
+            g.Add(new ToggleModel(
+                "Correct copy speed (test)", () => s.CopyTiming.Value == 1, on => s.SetAndSave(s.CopyTiming, on ? 1 : 0),
+                "Test: the 3D water mixes each wave pattern with a turned, slightly larger copy of itself so it does not repeat. On: the copy gets wave maps of its own so its waves move at the right speed, costing about 0.4 ms per frame on the graphics card. Off: no extra cost, but the copy's waves move about 17 % too fast. On by default."));
             var liveSize = new SliderModel("Live wave size", () => s.LiveSize.Value, v => s.SetAndSave(s.LiveSize, Mathf.RoundToInt(v / 5) * 5), 5, 400, false);
             liveSize.ValueFormatter = v => (Mathf.RoundToInt(v / 5) * 5).ToString("0") + " %";
             liveSize.Tooltip = "Test: how large the live waves look on the water. Higher = bigger, longer waves.";

@@ -377,6 +377,9 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
 
             // Fade the reflection out at a distance
             half reflectionStrength = INPUT.uv3.x * (1 - _IsUnderWater) * (1 - saturate((fragDepth - 50000) * 0.00002)) * atmosphereReflectionFade;
+            #if WAVES
+                reflectionStrength *= 1 - VIND_REFL_FADE * saturate(reflRough);   // rough water mirrors less crisply (soft smear, not gone)
+            #endif
     
             // Fade the reflection out at an angle based on texture strength to emulate waves making the water rough
             reflectionStrength *= pow(saturate(1.2 - Fresnel(-pixelDir, INPUT.worldNormal, 0)), 0.35 * _ReflectionDistortionStrength);
@@ -397,6 +400,20 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             half4 finalColor = half4(finalRefraction, 1);
         #else
             half fresnel = Fresnel(-pixelDir, INPUT.worldNormal, _FresnelBias);
+            #if WAVES
+                // Energy-conserving: Fresnel is convex in the tilt, so the waves and their detail raised the average reflection
+                // and the sea looked paler and greyer than with Water quality Off (user, 67 / 68 against 69; a stand-in tilt for
+                // Juno's ripples added more). Only the odd part of the tilt is kept: flat water's Fresnel plus half the
+                // difference between this normal and its mirror image about the level normal, so faces still go light and
+                // dark but average to flat water at every view angle and height.
+                [branch] if (_VindFade.z > 0.5)
+                {
+                    float3 levelN = normalize(INPUT.worldPosition.xyz - _planetCenter);
+                    float3 mirrorN = normalize(2 * dot(INPUT.worldNormal, levelN) * levelN - INPUT.worldNormal);
+                    float even = saturate(Fresnel(-pixelDir, levelN, _FresnelBias) + 0.5 * (fresnel - Fresnel(-pixelDir, mirrorN, _FresnelBias)));
+                    fresnel = lerp(lerp(even, fresnel, VIND_SKY_LIFT), fresnel, _VindFade.w);
+                }
+            #endif
             half4 finalColor = half4(lerp(finalRefraction, finalReflection, fresnel), 1);
         #endif
             
@@ -423,7 +440,28 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
         float3 edgeCenter = (p0 + p1) * 0.5;
         float viewDistance = distance(edgeCenter, _WorldSpaceCameraPos);
 
-        return edgeLength * _ScreenParams.y / (_TessellationEdgeLength * viewDistance);
+        // Vind: finer near the camera (2-5 m wave detail), Juno's own edge length beyond the 3D waves.
+        float vindEdge = lerp(_VindTessNear, _TessellationEdgeLength, _VindFade.z > 0.5 ? smoothstep(_VindFade.y, _VindFade.y + 1000, viewDistance) : 1);
+        // At most _VindQuality.x cuts per edge (higher only cut the patches under the camera finer; same picture, WaterBench).
+        // Counting cuts by the edge's length on screen instead was 3-5 ms slower at 2 m and 300 m (WaterBench), not used.
+        float factor = edgeLength * _ScreenParams.y / (vindEdge * viewDistance);
+        return _VindFade.z > 0.5 ? min(factor, _VindQuality.x) : factor;
+    }
+
+    // True when the whole patch, grown by the largest wave movement, lies outside one side of the view (left, right, bottom, top).
+    bool VindPatchOffScreen(float3 p0, float3 p1, float3 p2)
+    {
+        float m = -_VindQuality.z;
+        [unroll] for (int i = 0; i < 4; i++)
+        {
+            float4 pl = unity_CameraWorldClipPlanes[i];
+            if (dot(pl.xyz, p0) + pl.w < m && dot(pl.xyz, p1) + pl.w < m && dot(pl.xyz, p2) + pl.w < m)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     TessellationFactors MyPatchConstantFunction(InputPatch<TessellationControlPoint, 3> patch) {
@@ -433,6 +471,13 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
         float3 p2 = mul(unity_ObjectToWorld, patch[2].vertex).xyz;
 
         TessellationFactors f;
+        // Patches off screen are dropped (factor 0) before any vertex is made.
+        if (_VindFade.z > 0.5 && _VindQuality.z > 0 && VindPatchOffScreen(p0, p1, p2))
+        {
+            f.edge[0] = f.edge[1] = f.edge[2] = f.inside = 0;
+            return f;
+        }
+
         f.edge[0] = TessellationEdgeFactor(p1, p2);
         f.edge[1] = TessellationEdgeFactor(p2, p0);
         f.edge[2] = TessellationEdgeFactor(p0, p1);
@@ -764,7 +809,7 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
         static const float amps[3] = { 1, 0.85, 0.6 };
         float chop = saturate(_VindSea.x);
         bool realistic = _VindSea.y > 0.5;
-        [unroll] for (int t = 0; t < 3; t++)
+        [loop] for (int t = 0; t < 3; t++)   // not unrolled: unrolled it made the domain stage slow to build (minutes per pass)
         {
             float trainAngle = _VindSwell.x + angles[t] * (1 + 1.5 * chop);
             float2 dir = float2(cos(trainAngle), sin(trainAngle));
@@ -792,15 +837,27 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             float k = 6.2831853 / len;
             float q = min(0.8, 0.8 / max(k * amp * 3, 1e-4));
             d += float3(q * amp * dirLocal.x * cos(phase), amp * sin(phase), q * amp * dirLocal.y * cos(phase));
+            float2 phaseStep = 6.2831853 * (dir + gD) / len;   // phase change per m east / north
+            float phE = phase + phaseStep.x, phN = phase + phaseStep.y;
+            dE += float3(q * amp * dirLocal.x * cos(phE), amp * sin(phE), q * amp * dirLocal.y * cos(phE));
+            dN += float3(q * amp * dirLocal.x * cos(phN), amp * sin(phN), q * amp * dirLocal.y * cos(phN));
         }
 
-        return _VindEast.xyz * d.x + _VindNorth.xyz * d.z + _VindUp.xyz * d.y;
-    }
+        // Folding: where the sideways push (wind waves and swell together) squeezes the surface past itself (Jacobian of the
+        // shift below 0) the crest turns inside out (thin black lines, user 47-49 / 61-63); the push is weakened there just
+        // enough (linear in the push) to keep it at 0.1, so crests stay sharp (user, 92: peaked crests with steep fronts; at
+        // 0.35 they were rounded) and the shading keeps any face that still turns away lit (frag, after the detail). Same
+        // factor at the two neighbours, so the normal stays consistent.
+        float ja = dE.x - d.x, jb = dN.x - d.x, jc = dE.z - d.z, je = dN.z - d.z;   // shift per m east / north
+        float jac = (1 + ja) * (1 + je) - jb * jc;
+        float unfold = jac < 0.1 ? 0.9 / max(1 - jac, 0.9) : 1;
+        d.xz *= unfold;
+        dE.xz *= unfold;
+        dN.xz *= unfold;
 
-    float3 VindDisplacement(float3 worldPos)
-    {
-        float windHeight;
-        return VindDisplacement(worldPos, windHeight);
+        pe = worldPos + _VindEast.xyz * (1 + dE.x) + _VindNorth.xyz * dE.z + _VindUp.xyz * dE.y;
+        pn = worldPos + _VindEast.xyz * dN.x + _VindNorth.xyz * (1 + dN.z) + _VindUp.xyz * dN.y;
+        return _VindEast.xyz * d.x + _VindNorth.xyz * d.z + _VindUp.xyz * d.y;
     }
 #endif
 
@@ -949,6 +1006,15 @@ v2f vert(vertInput v)
 
     #endif
 
+    #if WAVES
+        // Vind tiles: Juno's ripple blend strengths are unused there (its ripples off), so the slots carry the sideways shift.
+        [branch] if (_VindFade.z > 0.5)
+        {
+            OUT.tangentDir.w = vindShift.x;
+            OUT.bitangentDir.w = vindShift.y;
+        }
+    #endif
+
     #if REFRACTION || REFLECTION || BLEND_SCALED_SPACE
         // Ok, this part is ugly. We need the screen position and grab pass position but we are maxed out on interpolators.
         // Sometimes I think they are the same thing, but it appears not to be the case on some iOS devices that we've seen so far.
@@ -978,6 +1044,18 @@ half4 frag(v2f INPUT) : SV_Target
     float3 pixelDir;
     float pixelDist;
     GetPixelDir(INPUT.worldPosition.xyz, pixelDir, pixelDist);
+    #if WAVES
+        // Juno's tiled ripple normal maps made a diamond grid on the 3D waves (user), and from altitude they average out flat:
+        // off on every tile Vind draws; Vind's detail and far wave texture stand in for them at all distances (a hand-over a
+        // few km out showed as a sudden fade-in from altitude, user).
+        float junoRippleStrength = textureStrength;
+        float junoW = _VindFade.z > 0.5 ? 0 : 1;
+        textureStrength *= junoW;
+    #endif
+
+    #if WAVES
+        float3 vindShapeNormal = INPUT.worldNormal;   // the 3D waves' own normal, before any detail
+    #endif
 
     fixed3 tangentSpaceWaveNormal = fixed3(0, 0, 1);
     #if DISTANCE_BLENDED_TEXTURES
@@ -990,6 +1068,9 @@ half4 frag(v2f INPUT) : SV_Target
             // Upack the specularity from the ambient light.
             specularity = INPUT.ambient.w;
 
+            // Vind: no ripple reads where their strength is 0 (Vind's own tiles: junoW, above): same normal, ~0.1-0.2 ms (WaterBench).
+            [branch] if (textureStrength > 0)
+            {
             // Sample our normal maps twice for each tiling level. Once normally and once with rotated UVs.
             fixed2 waveTex1 = GetWaveNormal(_WaveNormalMap, INPUT.distanceBlendedUVs.xy);
             fixed2 waveTex1R = GetWaveNormal(_WaveNormalMap2, INPUT.distanceBlendedRotatedUVs.xy);
@@ -1014,6 +1095,9 @@ half4 frag(v2f INPUT) : SV_Target
             // Calculate the specularity 
             specularity = (blendData.z * blendStrengths.z) + (blendData.w * blendStrengths.w);
 
+            // Vind: no ripple reads where their strength is 0 (Vind's own tiles: junoW, above): same normal, ~0.1-0.2 ms (WaterBench).
+            [branch] if (textureStrength > 0)
+            {
             // Calculate the wave movement
             float waveMovement1 = blendData.x * fmod(_Time.y, 1.0 / blendData.x);
             float waveMovement2 = blendData.y * fmod(_Time.y, 1.0 / blendData.y);
@@ -1052,6 +1136,7 @@ half4 frag(v2f INPUT) : SV_Target
             half2 wave2 = (waveTex2 + waveTex2R + waveTex2B + waveTex2RB - fixed2(2.0, 2.0)) * blendStrengths.y;
             tangentSpaceWaveNormal = normalize(float3((wave1 + wave2) * textureStrength, 1));
         #endif
+        }   // strength 0: tangentSpaceWaveNormal stays (0, 0, 1), as the ripples times 0 gave
 
         // Transform the tangent space normal into world space
         float3x3 tangentTransform = float3x3(INPUT.tangentDir.xyz, INPUT.bitangentDir.xyz, INPUT.worldNormal);
@@ -1454,6 +1539,14 @@ half4 frag(v2f INPUT) : SV_Target
 
     // Get the material properties
     half smoothness = INPUT.uv2.x * specularity;
+    #if WAVES
+        // Slope variance the normals cannot show widens the sun glint (GGX: alpha^2 + 2 x variance; alpha = (1 - smoothness)^2).
+        [branch] if (vindVar > 1e-5)
+        {
+            float a = (1 - smoothness) * (1 - smoothness);
+            smoothness = 1 - sqrt(sqrt(a * a + 2 * vindVar));
+        }
+    #endif
     half metallic = INPUT.uv2.y;
     half emissiveStrength = INPUT.uv2.z;
 

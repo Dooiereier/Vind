@@ -258,7 +258,7 @@ namespace Weather
             var model = new InspectorModel("WeatherWindPanel", "Vind");
             var group = new GroupModel("Wind at craft");
             group.Add(new TextModel("Wind", WindText, null, "Wind speed and the compass direction it blows from."));
-            group.Add(new TextModel("Rising air", RisingAirText, null, "Up/down motion of the air. Hills: lift on the windward side, sinking air behind."));
+            group.Add(new TextModel("Rising air", RisingAirText, null, "Up/down motion of the air. Hills: lift on the windward side, sinking air behind. Thermals (if on): rising columns over sunny land, gentle sink between."));
             group.Add(new TextModel("Ground slope", SlopeText, null, "Slope of the ground along the wind under you. Uphill (wind blowing up the slope) gives lift; downhill gives sinking air."));
             group.Add(new TextModel("Turbulence", TurbulenceText, null, "Strength of the bumpy air here (typical size of the random air motion)."));
             group.Add(new TextModel("Local weather", () => TryGetWind(out var c, out _, out _) ? CraftWind.LocalFactors(c).ToString() : "-", null, "Weather here from the cloud mod (Volken), if installed. Outside your preserved preset, the regional weather sets the low turbulence (Off to Severe) and storms add squalls; inside it, your sliders apply. Average wind speed and direction stay as set below."));
@@ -309,7 +309,7 @@ namespace Weather
                 -1, 35, true);
             direction.ValueFormatter = v => WeatherSettings.DirectionText(v < 0 ? -1 : Mathf.RoundToInt(v) * 10);
             direction.Tooltip = "Natural: varies by latitude and drifting weather, like on Earth. Otherwise all wind and the swell come from the chosen direction.";
-            var lowTurbulence = TurbulenceSlider("Low turbulence", s.LowTurbulence, "Bumpy air below about 1 km above the ground. Stronger in strong wind and behind ridges, weaker over water.");
+            var lowTurbulence = TurbulenceSlider("Low turbulence", s.LowTurbulence, "Bumpy air below about 1 km above the ground, and the size of the wind gusts (none at Off, normal at Light, twice as strong at Severe). Stronger in strong wind and behind ridges, weaker over water.");
             var highTurbulence = TurbulenceSlider("High turbulence", s.HighTurbulence, "Bumpy air above about 1 km. Light everywhere, rough patches below and above the jet stream.");
 
             // Quick weather: sets both speeds and both turbulence sliders (direction stays); shows "Custom" when they differ.
@@ -477,7 +477,7 @@ namespace Weather
             g.Add(LookSlider("Whitecap brightness", s.SpeckBrightness, 3, "How bright the whitecaps are (1 = natural). Whitecap amount above sets how many there are."));
             var far = new SliderModel("Distant whitecaps", () => s.FarCapDensity.Value, v => s.SetAndSave(s.FarCapDensity, Mathf.Round(v / 5) * 5), 0, 100, false);
             far.ValueFormatter = v => (Mathf.Round(v / 5) * 5).ToString("0") + " %";
-            far.Tooltip = "How far out whitecaps stay visible. Far away they first get dimmer, then fade out (from orbit the dots otherwise look like snow). Lower = they fade sooner, 100 % = dots to the horizon. Close by nothing changes.";
+            far.Tooltip = "How bright whitecaps are far away, where they are smaller than a pixel (scattered brighter pixels). 100 % = natural, lower = fainter far away. Close by nothing changes.";
             g.Add(far);
             var rag = new SliderModel("Torn whitecaps up to", () => s.RagReach.Value, v => s.SetAndSave(s.RagReach, Mathf.Round(v / 25) * 25), 0, 1500, false);
             rag.ValueFormatter = v => v < 12 ? "Off" : "~" + (Mathf.Round(v / 25) * 25).ToString("0") + " m";
@@ -659,7 +659,8 @@ namespace Weather
                 return "-";
             }
 
-            return string.Format("{0} (hills {1:+0.0;-0.0;0.0})", SpeedUnits.FormatSigned(wind.Vertical), SpeedUnits.Convert(wind.TerrainLift));
+            string hills = string.Format("{0} (hills {1:+0.0;-0.0;0.0}", SpeedUnits.FormatSigned(wind.Vertical), SpeedUnits.Convert(wind.TerrainLift));
+            return WeatherSettings.Instance.Thermals.Value > 0 ? hills + string.Format(", thermals {0:+0.0;-0.0;0.0})", SpeedUnits.Convert(wind.Thermal)) : hills + ")";
         }
 
         private static string SlopeText()

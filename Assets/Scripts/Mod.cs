@@ -29,9 +29,17 @@ namespace Assets.Scripts
                 Weather.WindPatches.Apply(harmony);
                 Weather.IasSpeedPatch.Apply(harmony);
                 Weather.WhitecapLayer.Apply(harmony);
+                Weather.ReflectionPlane.Apply(harmony);
+                Weather.BoatWaves.Apply(harmony);
                 var runner = new GameObject("WeatherRunner");
                 runner.AddComponent<Weather.WeatherRunner>();
                 UnityEngine.Object.DontDestroyOnLoad(runner);
+                // Sea frame-time bench (Weather.WaterBenchmark): VindBench (quality levels and Off), VindBenchAll (also parts), VindBenchRun <spot> <seconds> <rounds>, VindBenchStop.
+                Assets.Packages.DevConsole.DevConsoleApi.RegisterCommand<string>("VindBench", () => Weather.WaterBenchmark.Start("unnamed", 10, 3, false));
+                Assets.Packages.DevConsole.DevConsoleApi.RegisterCommand<string>("VindBenchAll", () => Weather.WaterBenchmark.Start("unnamed", 10, 3, true));
+                Assets.Packages.DevConsole.DevConsoleApi.RegisterCommand<string, int, int, string>("VindBenchRun",
+                    (spot, seconds, rounds) => Weather.WaterBenchmark.Start(spot, seconds, rounds), "spot", "seconds", "rounds");
+                Assets.Packages.DevConsole.DevConsoleApi.RegisterCommand<string>("VindBenchStop", Weather.WaterBenchmark.Stop);
                 Debug.Log(LogPrefix + "Loaded, version " + this.ModInfo.Version + ". Harmony ready.");
             }
             catch (Exception e)

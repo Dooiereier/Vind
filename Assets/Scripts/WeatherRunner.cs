@@ -79,6 +79,7 @@ namespace Weather
                     _wasInFlight = false;
                     _dialCheckAt = Time.unscaledTime + 2;
                     Safe(WindDial.Clear);
+                    Safe(Vario.Clear);
                     // Each step on its own: one failing must not leave the others (e.g. on-screen UI) behind.
                     Safe(CraftWind.Clear);
                     Safe(StockWater.Restore);

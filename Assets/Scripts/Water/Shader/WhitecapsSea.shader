@@ -4,6 +4,7 @@ Shader "Weather/WhitecapsSea"
     Properties
     {
         _NoiseTex ("Noise lattice (set from code)", 3D) = "" {}
+        [Enum(UnityEngine.Rendering.CompareFunction)] _VindStencilComp ("Stencil test (set from code: Equal on 3D-water tiles)", Float) = 8
     }
 
     SubShader
