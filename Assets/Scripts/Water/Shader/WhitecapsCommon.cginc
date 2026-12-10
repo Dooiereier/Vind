@@ -62,16 +62,23 @@
             float4 _CoastOriginOld;    // as above; w = 1 while there is an old map, 0 otherwise
             float _FetchFull;          // m, fetch at which the wind sea counts as grown (0.1 x 2240 x wind^2 x lee length slider)
             float _LeeLength;          // lee length slider (1 = default): scales how far calm lanes behind land reach
-            float _SwellWaveHeight;    // m, swell height (for the surf line: it breaks at depth ~1.3 x H)
+            float _SwellWaveHeight;    // m, swell height (its shoaling stops where it breaks, depth ~1.3 x H)
+            float _SurfHeight;         // m, swell and wind waves together (WhitecapLayer.SurfHeight): the surf line breaks at ~1.3 x H
             float _CoastEffect;        // strength of the coast effects on the swell (Wave settings slider, 1 = default)
             float _CoastOn;            // 1 = a map is built
+            float4 _MinWave;           // leftover waves: x real wind, y live-wave spectrum wind, z / w least wind near coasts / far out, m/s
+            #define OFFSHORE_START 0.5  // km from land: leftover-wave ramp (NearWaves.OffshoreStartKm / OffshoreFullKm)
+            #define OFFSHORE_FULL 8
             float _SunWaves;           // sun on the swell (Wave settings slider)
             float _SkyReflect;         // 1: Fresnel sky reflection, 0: the older fixed tilt shading (Wave settings switch)
             float4 _Waves3D;           // x, y: 3D waves full up to / flat from (m from the camera); z: 1 = on (NearWaves.cs)
 
             struct v2f
             {
-                float4 pos : SV_POSITION;
+                // Centroid: required for the conservative depth output (VindSeaDepth; D3D11 rejected the default
+                // interpolation, "Interpolation mode for PS input position must be linear_noperspective_centroid", and the whole
+                // layer failed to load); the same position without MSAA.
+                noperspective centroid float4 pos : SV_POSITION;
                 float3 local : TEXCOORD0;
                 float3 world : TEXCOORD1;
                 float4 screen : TEXCOORD2;
@@ -913,8 +920,67 @@
 
             // Pass 1: multiply factor for the water underneath, returned halved (Blend DstColor SrcColor doubles it). Half-res
             // waves (Settings > Performance): looked up from the pattern pass 3 worked out at a quarter of the pixels.
+            float _VindWaterBright;   // Water brightness slider, 0.5-1.5 (global, WhitecapLayer): scales the sea factor
+
+            // Coast rim (user, 299): the layer is lifted above the crests (and the flat tiles' sag, up to 12 m from high up),
+            // so over low beaches it lay above the land and brightened a pale rim along every coast (the coast map's land
+            // test is too coarse for the strip). Its depth is now that of the true sea sphere along the view ray, lifted only
+            // by the crest lift near the camera plus a small margin (0.3 m + 1e-4 x distance for Juno's own tessellated
+            // curve), so land above that hides it. Conservative depth (never nearer than the drawn mesh), so the GPU's early
+            // depth test still works. Off (raster depth) on 3D-water tiles, where the stencil already limits it to water;
+            // and with the camera inside the lifted sphere (low over the sea), where the far exit point would hide it.
+            #if UNITY_REVERSED_Z
+                #define VIND_SEA_DEPTH SV_DepthLessEqual
+            #else
+                #define VIND_SEA_DEPTH SV_DepthGreaterEqual
+            #endif
+            float _VindSeaDepthOff;    // 1 = raster depth (3D-water tiles; WhitecapLayer)
+
+            float VindSeaDepth(v2f i)
+            {
+                float raster = i.pos.z;
+                [branch] if (_VindSeaDepthOff > 0.5)
+                {
+                    return raster;
+                }
+
+                float dist = distance(i.world, _WorldSpaceCameraPos);
+                float near = 1 - smoothstep(0.85, 1, dist / max(_WaveLiftDist, 1));
+                float radius = _SeaRadius + _WaveLift * near + 0.3 + 1e-4 * dist;
+                float3 q = i.world - _PlanetCenterWorld;
+                float qLen = length(q);
+                float h = qLen - radius;   // the drawn point's height above the lifted sea sphere
+                float3 camQ = _WorldSpaceCameraPos - _PlanetCenterWorld;
+                [branch] if (h <= 0 || length(camQ) <= radius)
+                {
+                    return raster;
+                }
+
+                // From the drawn point on along the view ray to the sphere: |q + dir s| = radius, nearest root, in the stable
+                // form (small h against a radius of ~1e6 m in float).
+                float3 dir = normalize(i.world - _WorldSpaceCameraPos);
+                float b = dot(dir, q);
+                float c = h * (qLen + radius);
+                float disc = b * b - c;
+                [branch] if (disc < 0 || b >= 0)
+                {
+                    return raster;   // the ray misses the lifted sphere (grazing, near the horizon): as before
+                }
+
+                float s = c / (-b + sqrt(disc));
+                float4 clip = UnityWorldToClipPos(i.world + dir * s);
+                float d = clip.z / clip.w;
+                #if UNITY_REVERSED_Z
+                    d = min(d, raster);
+                #else
+                    d = max(d, raster);
+                #endif
+                return d == d ? d : raster;
+            }
+
             fixed4 fragSea(v2f i) : SV_Target
             {
+                float bright = _VindWaterBright > 0 ? _VindWaterBright : 1;
                 float2 xy = i.local.xy;
                 float2 gx = ddx(xy), gy = ddy(xy);
                 [branch] if (_HalfRes > 0.5)
@@ -1128,4 +1194,35 @@
                 float4 caps = frag(i);
                 return float4(caps.rgb * caps.a, 2 * sea.r * (1 - caps.a));
             }
+            // Overlay entry points with the sea-sphere depth (VindSeaDepth, above).
+            struct VindSeaOut
+            {
+                float4 color : SV_Target;
+                float depth : VIND_SEA_DEPTH;
+            };
+
+            VindSeaOut fragSeaD(v2f i)
+            {
+                VindSeaOut o;
+                o.color = fragSea(i);
+                o.depth = VindSeaDepth(i);
+                return o;
+            }
+
+            VindSeaOut fragD(v2f i)
+            {
+                VindSeaOut o;
+                o.color = frag(i);
+                o.depth = VindSeaDepth(i);
+                return o;
+            }
+
+            VindSeaOut fragOneD(v2f i)
+            {
+                VindSeaOut o;
+                o.color = fragOne(i);
+                o.depth = VindSeaDepth(i);
+                return o;
+            }
+
 #endif

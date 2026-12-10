@@ -226,11 +226,15 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             #if WAVES
                 // Juno's depth texture holds the water flat: above it a raised crest read as very shallow (see-through, shallow
                 // foam: pale patches), troughs below it as deep (user: "white shade", dark blobs with sharp edges). The water
-                // depth to the sea floor kept per vertex (raised with the waves) is the floor for both.
+                // depth to the sea floor kept per vertex (raised with the waves) is the floor for both, but never more than the
+                // highest crest (+ 0.3 m) above Juno's own per-pixel depth: blended between vertices 20-40 m apart, it read the
+                // shore strip as metres deep, so the water there was solid and sky-lit instead of Juno's see-through shallows, a
+                // pale rim along every coast from high up (user 299 / 304; gone with Water quality Off).
                 [branch] if (_VindFade.z > 0.5)
                 {
-                    minDepth = max(minDepth, INPUT.vertColor.a);
-                    undistortedDepth = max(undistortedDepth, INPUT.vertColor.a);
+                    float crestAllow = _VindQuality.w + 0.3;
+                    minDepth = max(minDepth, min(INPUT.vertColor.a, minDepth + crestAllow));
+                    undistortedDepth = max(undistortedDepth, min(INPUT.vertColor.a, undistortedDepth + crestAllow));
                 }
             #endif
     
@@ -247,7 +251,7 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             // Calculate the water depth at this distorted fragment
             float depth = GetDepth(distortionFadeUVs, fragDepth, depthFade, maxTransparencyDepth);
             #if WAVES
-                depth = _VindFade.z > 0.5 ? max(depth, INPUT.vertColor.a) : depth;
+                depth = _VindFade.z > 0.5 ? max(depth, min(INPUT.vertColor.a, abs(depth) + _VindQuality.w + 0.3)) : depth;
             #endif
 
             // Small hack to partially fix depth for water behind craft parts.

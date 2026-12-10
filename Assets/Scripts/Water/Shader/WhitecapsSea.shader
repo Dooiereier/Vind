@@ -21,11 +21,12 @@ Shader "Weather/WhitecapsSea"
             Cull Off
             Offset -1, -1
             Blend DstColor SrcColor
+            Stencil { Ref 128 ReadMask 128 Comp [_VindStencilComp] }   // 3D-water tiles: only where that water drew (VindNearWater.shader)
 
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragSea
-            #pragma target 4.0
+            #pragma fragment fragSeaD
+            #pragma target 5.0
             ENDCG
         }
     }

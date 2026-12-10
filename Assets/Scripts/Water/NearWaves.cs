@@ -290,19 +290,54 @@ namespace Weather
             }
 
             var s = WeatherSettings.Instance;
-            near.SetFloat("_TessellationEdgeLength", TessellationEdge);
+            int q = Mathf.Clamp(Quality, 1, 3);
+            near.SetFloat("_VindTessNear", BenchTessellation > 0 ? BenchTessellation : Edge[q]);   // Juno's own edge length stays for the far tiles
+            // Off-screen patches dropped with a margin of the largest wave movement (crest height plus sideways shift).
+            near.SetVector("_VindQuality", new Vector4(MaxCuts[q], FineReach[q], 1.5f * MaxCrest + 2, MaxCrest));
+            near.SetFloat("_VindBlotchTest", s.BlotchTest.Value);   // TEMPORARY Blotch test (dev)
             near.SetTexture("_VindDisp0", LiveWaves.Displacement(0));
             near.SetTexture("_VindDisp1", LiveWaves.Displacement(1));
             near.SetTexture("_VindNorm0", LiveWaves.Normals(0));
+            near.SetTexture("_VindNorm1", LiveWaves.Normals(1));
+            near.SetTexture("_VindDisp0B", LiveWaves.DisplacementCopy(0));
+            near.SetTexture("_VindDisp1B", LiveWaves.DisplacementCopy(1));
+            near.SetTexture("_VindNorm0B", LiveWaves.NormalsCopy(0));
+            near.SetTexture("_VindNorm1B", LiveWaves.NormalsCopy(1));
+            near.SetFloat("_VindCopyRes", LiveWaves.CopyOn ? 0.5f : 1);   // the copies' maps' size against the tile's
+            var foam0 = LiveWaves.FoamMap(0);
+            var foam1 = LiveWaves.FoamMap(1);
+            bool foamSim = foam0 != null && foam1 != null;
+            if (foamSim)
+            {
+                near.SetTexture("_VindFoam0", foam0);
+                near.SetTexture("_VindFoam1", foam1);
+                near.SetTexture("_VindFoam0B", LiveWaves.FoamMapCopy(0));
+                near.SetTexture("_VindFoam1B", LiveWaves.FoamMapCopy(1));
+            }
+
+            near.SetVector("_VindFoamSim", new Vector4(foamSim ? 1 : 0, LiveWaves.FoamLevel(0), LiveWaves.FoamLevel(1), foam1 != null ? foam1.width : 512));
+            var small = LiveWaves.Normals(2);
+            if (small != null)
+            {
+                near.SetTexture("_VindNorm2", small);
+            }
+
+            near.SetVector("_VindSmall", new Vector4(small != null ? LiveWaves.Length(2) : 0, foam0 != null ? foam0.width : 256, 0, 0));
+            near.SetTexture("_VindNormFar", LiveWaves.FarNormals != null ? LiveWaves.FarNormals : LiveWaves.Normals(0));
             near.SetFloat("_VindDetail", 1);
-            near.SetVector("_VindLen", new Vector4(LiveWaves.Length(0), LiveWaves.Length(1), Choppy, 0));
-            near.SetVector("_VindFade", new Vector4(FadeStart, FadeEnd, 1, 0));
+            // How much of Juno's ripple look the near water stands in for (its brightness, not its pattern): as many of the two
+            // ripple maps as the Juno ripples setting leaves on (0 normal, 1 fine off, 2 all off; none under Live waves).
+            int ripples = s.JunoRipples.Value;
+            near.SetFloat("_VindRipple", LiveWaves.Shading || ripples == 2 ? 0 : ripples == 1 ? 0.5f : 1);
+            near.SetVector("_VindLen", new Vector4(LiveWaves.Length(0), LiveWaves.Length(1), Choppy, 1 / Mathf.Sqrt(LiveWaves.MediumShare)));
+            near.SetVector("_VindFade", new Vector4(FadeStart, FadeEnd, 1, HandOvers.TryGetValue(juno, out var hand) ? hand.Ease : 0));
 
             var toAnchor = WhitecapLayer.ToAnchor;
             near.SetMatrix("_VindWorldToAnchor", toAnchor);
             near.SetVector("_VindEast", toAnchor.GetRow(0));
             near.SetVector("_VindNorth", toAnchor.GetRow(1));
             near.SetVector("_VindUp", toAnchor.GetRow(2));
+            near.SetFloat("_VindSeaRadius", WhitecapLayer.SeaRadius);
 
             // Swell: amplitude per unit train strength so that 4 x the standard deviation of the three trains = Hs (SwellWaves),
             // / 0.75 for the sea layer's sets (their strength averages about 0.75).

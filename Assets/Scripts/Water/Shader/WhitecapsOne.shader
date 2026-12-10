@@ -24,8 +24,8 @@ Shader "Weather/WhitecapsOne"
 
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragOne
-            #pragma target 4.0
+            #pragma fragment fragOneD
+            #pragma target 5.0
             ENDCG
         }
     }

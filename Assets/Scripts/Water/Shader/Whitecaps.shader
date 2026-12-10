@@ -31,8 +31,8 @@ Shader "Weather/Whitecaps"
 
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragSea
-            #pragma target 4.0
+            #pragma fragment fragSeaD
+            #pragma target 5.0
             ENDCG
         }
 
@@ -47,8 +47,8 @@ Shader "Weather/Whitecaps"
 
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment frag
-            #pragma target 4.0
+            #pragma fragment fragD
+            #pragma target 5.0
             ENDCG
         }
 

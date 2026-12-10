@@ -246,6 +246,12 @@ namespace Weather
                     BakeRoughness(_material);
                     _seaOnly?.CopyPropertiesFromMaterial(_material);
                     _onePass?.CopyPropertiesFromMaterial(_material);
+                    if (_seaOnWaves != null)
+                    {
+                        _seaOnWaves.CopyPropertiesFromMaterial(_material);
+                        _seaOnWaves.SetFloat("_VindStencilComp", (float)CompareFunction.Equal);   // after the copy, which may reset it
+                        _seaOnWaves.SetFloat("_VindSeaDepthOff", 1);   // the stencil keeps it to water there; crests stand above the sea sphere
+                    }
                 }
 
                 JunoRipples.Apply(water, _windAngle, WeatherSettings.Instance.SurfaceWindSpeed.Value);
