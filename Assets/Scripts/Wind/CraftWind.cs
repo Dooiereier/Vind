@@ -9,7 +9,7 @@ namespace Weather
 
     /// <summary>
     /// The wind one craft actually feels: <see cref="WindModel.WindAt"/> × strength setting, with hill lift
-    /// smoothed over about a second. Also applies on the ground; the low-level calm keeps it gentle there.
+    /// smoothed over about a second, plus <see cref="Thermals"/> when on. Also applies on the ground; the low-level calm keeps it gentle there.
     /// One mean wind per craft per physics step; turbulence on top is sampled per part via <see cref="GustAt"/>.
     /// </summary>
     public static class CraftWind
@@ -18,6 +18,7 @@ namespace Weather
         private const double TurbulenceChangeTime = 4.0; // Seconds for the turbulence pattern to change by one unit (on top of drifting with the wind).
         private const float LocalWeatherRefresh = 0.5f;  // Seconds between asking the linked weather source (Volken).
         private const double LocalWeatherSmoothTime = 3.0; // Seconds; flying into a storm region builds the gusts up, no jump.
+        private const double LeanSmoothTime = 20.0; // Seconds; thermal columns lean with the steady wind, not with each gust.
 
         private static readonly Dictionary<ICraftNode, State> States = new Dictionary<ICraftNode, State>();
 
@@ -54,9 +55,13 @@ namespace Weather
             double agl = Math.Max(0, craft.AltitudeAgl);
             var settings = WeatherSettings.Instance;
             UpdateLocal(state, planet, craft.Position, time, step, dt);
+
+            // Gusts and squalls follow the low turbulence in use (slider in the preset area, regional level outside): none at Off.
+            double lowTurbulence = state.Local.LowTurbulence(Turbulence.Factor(settings.LowTurbulence.Value));
+            double gustScale = Turbulence.GustScale(lowTurbulence);
             var raw = WindModel.WindAt(
                 planet, craft.Position, time, agl, settings.SurfaceWindSpeed.Value, settings.HighAltitudeWindSpeed.Value, settings.WindDirection.Value,
-                state.Local.LowTurbulence(Turbulence.Factor(settings.LowTurbulence.Value)), Turbulence.Factor(settings.HighTurbulence.Value), state.Local.Gusts, state.Local.Squall);
+                lowTurbulence, Turbulence.Factor(settings.HighTurbulence.Value), state.Local.Gusts * gustScale, state.Local.Squall * Math.Min(1, gustScale));
 
             // Smooth the hill lift; the rest of the wind is already smooth.
             state.SmoothedLift = dt <= 0 ? raw.TerrainLift : Approach(state.SmoothedLift, raw.TerrainLift, dt, LiftSmoothTime);
@@ -67,17 +72,32 @@ namespace Weather
             state.TurbulenceDrift += planet.PlanetVectorToSurfaceVector(raw.Velocity) * dt;
             state.TurbulencePhase += dt / TurbulenceChangeTime;
 
+            // Thermals add on top, not smoothed (already smooth in space). Off: nothing runs (Thermals.Sample returns at once too).
+            double thermal = 0, thermalSigma = 0;
+            if (settings.Thermals.Value > 0)
+            {
+                Vector3d air = planet.PlanetVectorToSurfaceVector(raw.Velocity);
+                state.LeanWind = dt <= 0 || !state.LeanSet ? air : state.LeanWind + (air - state.LeanWind) * (1 - Math.Exp(-dt / LeanSmoothTime));
+                state.LeanSet = true;
+                Thermals.Sample(planet, craft.Position, time, settings.SurfaceWindSpeed.Value, state.Local.Thermal, state.LeanWind, gustScale, out thermal, out thermalSigma);
+            }
+            else
+            {
+                state.LeanSet = false;
+            }
+
             Vector3d up = craft.Position.normalized;
             double liftChange = state.SmoothedLift - raw.TerrainLift;
             state.Result = new WindSample
             {
-                Velocity = raw.Velocity + up * liftChange,
+                Velocity = raw.Velocity + up * (liftChange + thermal),
                 HorizontalSpeed = raw.HorizontalSpeed,
                 FromDegrees = raw.FromDegrees,
-                Vertical = raw.Vertical + liftChange,
+                Vertical = raw.Vertical + liftChange + thermal,
                 TerrainLift = state.SmoothedLift,
+                Thermal = thermal,
                 Slope = raw.Slope,
-                TurbulenceSigma = raw.TurbulenceSigma,
+                TurbulenceSigma = raw.TurbulenceSigma + thermalSigma,
                 TurbulenceLowWeight = raw.TurbulenceLowWeight,
             };
             return state;
@@ -124,8 +144,12 @@ namespace Weather
             }
         }
 
-        /// <summary>Forgets every craft (on leaving the flight scene).</summary>
-        public static void Clear() => States.Clear();
+        /// <summary>Forgets every craft and the thermal caches (on leaving the flight scene).</summary>
+        public static void Clear()
+        {
+            States.Clear();
+            Thermals.Clear();
+        }
 
         /// <summary>Asks the linked weather source now and then; eases the factors toward its answer.</summary>
         private static void UpdateLocal(State state, IPlanetNode planet, Vector3d position, double time, float step, double dt)
@@ -153,6 +177,7 @@ namespace Weather
             state.Local.Turbulence = Approach(state.Local.Turbulence, state.LocalTarget.Turbulence, dt, LocalWeatherSmoothTime);
             state.Local.Squall = Approach(state.Local.Squall, state.LocalTarget.Squall, dt, LocalWeatherSmoothTime);
             state.Local.PresetArea = Approach(state.Local.PresetArea, state.LocalTarget.PresetArea, dt, LocalWeatherSmoothTime);
+            state.Local.Thermal = Approach(state.Local.Thermal, state.LocalTarget.Thermal, dt, LocalWeatherSmoothTime);
             state.Local.Look = state.LocalTarget.Look;
         }
 
@@ -171,6 +196,8 @@ namespace Weather
             public float LocalAsked;
             public LocalWeather.Factors Local;
             public LocalWeather.Factors LocalTarget;
+            public Vector3d LeanWind;
+            public bool LeanSet;
         }
     }
 }

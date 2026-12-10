@@ -20,6 +20,9 @@ namespace Weather
         /// <summary>The part of <see cref="Vertical"/> caused by hills: + on the windward slope, − in the lee. m/s.</summary>
         public double TerrainLift;
 
+        /// <summary>The part of <see cref="Vertical"/> from thermals (rising columns over sunny land, gentle sink between), m/s; 0 with Thermals Off.</summary>
+        public double Thermal;
+
         /// <summary>Ground slope along the wind used for <see cref="TerrainLift"/> (0.1 = 10 % uphill downwind; negative = downhill).</summary>
         public double Slope;
 

@@ -20,6 +20,8 @@ namespace Weather
         private static readonly double[] GustFactors = { 0.8, 0.9, 1.0, 1.0, 0.8, 1.0 };
         private static readonly double[] SquallSpread = { 0, 0, 0, 0, 0, 2.5 };
         private static readonly double[] TurbulenceLevels = { 0.7, 1.0, 1.5, 1.3, 0.5, 3.0 };
+        // Thermal strength per look (Drafts/thermals-plan.md §1, C): overcast shades the ground, storms have none.
+        private static readonly double[] ThermalFactors = { 0.8, 1.0, 0.7, 0.1, 0.5, 0.0 };
 
         private static readonly float[] Slots = new float[WeatherApi.SlotCount];
         private static Func<IPlanetNode, Vector3d, double, float[], bool> _source;
@@ -55,7 +57,7 @@ namespace Weather
                     return Factors.None;
                 }
 
-                double total = 0, gusts = 0, squall = 0, level = 0, best = 0;
+                double total = 0, gusts = 0, squall = 0, level = 0, thermal = 0, best = 0;
                 int dominant = -1;
                 for (int i = 0; i < Names.Length; i++)
                 {
@@ -69,6 +71,7 @@ namespace Weather
                     gusts += w * GustFactors[i];
                     squall += w * SquallSpread[i];
                     level += w * TurbulenceLevels[i];
+                    thermal += w * ThermalFactors[i];
                     if (w > best)
                     {
                         best = w;
@@ -89,6 +92,7 @@ namespace Weather
                     Squall = squall / total,
                     Turbulence = Weather.Turbulence.Factor(Math.Min(3, level / total * presetFactor)), // within Off..Severe
                     PresetArea = float.IsNaN(area) ? 0 : Mathf.Clamp01(area),
+                    Thermal = thermal / total,
                     Look = Names[dominant],
                 };
             }
@@ -135,9 +139,12 @@ namespace Weather
             /// <summary>Share (0–1) of the player's preserved preset here; there the turbulence slider applies.</summary>
             public double PresetArea;
 
+            /// <summary>Thermal strength from the clouds (0 stormy .. 1 fair; 1 without a link).</summary>
+            public double Thermal;
+
             public string Look;
 
-            public static Factors None => new Factors { Gusts = 1, Squall = 0, Turbulence = 0, PresetArea = 1, Look = null };
+            public static Factors None => new Factors { Gusts = 1, Squall = 0, Turbulence = 0, PresetArea = 1, Thermal = 1, Look = null };
 
             /// <summary>Low-level turbulence strength: the slider in the preset area, the regional level outside, blended at the edge.</summary>
             public double LowTurbulence(double sliderFactor) => PresetArea * sliderFactor + (1 - PresetArea) * Turbulence;

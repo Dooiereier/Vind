@@ -18,6 +18,7 @@ namespace Weather
         private const string FixedUpdateName = "ModApi.GameLoop.Interfaces.IFlightFixedUpdate.FlightFixedUpdate";
 
         private static readonly MethodInfo AirVelocityMethod = AccessTools.Method(typeof(WindPhysics), nameof(WindPhysics.AirVelocity));
+        private static readonly MethodInfo DragVelocityMethod = AccessTools.Method(typeof(WindPhysics), nameof(WindPhysics.DragVelocity));
         private static readonly MethodInfo AirVelocityWingMethod = AccessTools.Method(typeof(WindPhysics), nameof(WindPhysics.AirVelocityWing));
         private static readonly MethodInfo ParachuteVelocityMethod = AccessTools.Method(typeof(WindPhysics), nameof(WindPhysics.ParachuteFrameVelocity));
 
@@ -25,6 +26,26 @@ namespace Weather
         {
             // Body drag: BodyScript passes SurfaceVelocity into DragPhysics.InitializeFrame.
             Patch(harmony, "Assets.Scripts.Craft.BodyScript", FixedUpdateName, nameof(ReplaceSurfaceVelocity), "body drag");
+
+            // Water drag below Juno's 1 m/s cut-off (WindPhysics.DragVelocity raises such a velocity, ApplyDrag's density scaled).
+            try
+            {
+                var type = AccessTools.TypeByName("Assets.Scripts.Craft.BodyScript");
+                var applyDrag = type == null ? null : AccessTools.Method(type, "ApplyDrag", new[] { typeof(float) });
+                if (applyDrag == null)
+                {
+                    Debug.LogWarning(Mod.LogPrefix + "Wind patch for slow water drag skipped: BodyScript.ApplyDrag not found.");
+                }
+                else
+                {
+                    harmony.Patch(applyDrag, prefix: new HarmonyMethod(typeof(WindPhysics), nameof(WindPhysics.DragDensity)));
+                    Debug.Log(Mod.LogPrefix + "Wind patch for slow water drag applied.");
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogError(Mod.LogPrefix + "Wind patch for slow water drag failed: " + e);
+            }
 
             // Wing and fin lift and drag (fins are wing parts in Juno), with turbulence at each wing's own position.
             Patch(harmony, "UnityFS.Wing", "Simulate", nameof(ReplaceWingVelocity), "wings");
@@ -54,7 +75,7 @@ namespace Weather
             }
         }
 
-        /// <summary>Swaps the one <c>get_SurfaceVelocity</c> call for <see cref="WindPhysics.AirVelocity"/>.</summary>
+        /// <summary>Swaps the one <c>get_SurfaceVelocity</c> call for <see cref="WindPhysics.DragVelocity"/>.</summary>
         private static IEnumerable<CodeInstruction> ReplaceSurfaceVelocity(IEnumerable<CodeInstruction> instructions, MethodBase original)
         {
             var code = new List<CodeInstruction>(instructions);
@@ -64,7 +85,7 @@ namespace Weather
                 if (IsGetter(instruction, "get_SurfaceVelocity", "BodyScript"))
                 {
                     instruction.opcode = OpCodes.Call;
-                    instruction.operand = AirVelocityMethod;
+                    instruction.operand = DragVelocityMethod;
                     count++;
                 }
             }

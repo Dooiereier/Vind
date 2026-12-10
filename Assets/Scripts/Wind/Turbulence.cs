@@ -35,6 +35,12 @@ namespace Weather
         /// <summary>Level 0–3 of a strength from <see cref="Factor"/> (its inverse).</summary>
         public static double LevelOf(double factor) => factor <= 0 ? 0 : factor <= 1 ? 2 * factor : Math.Min(3, factor + 1);
 
+        /// <summary>
+        /// Gust multiplier for a low-turbulence strength from <see cref="Factor"/>: 0 at Off, 1 at Light (the WMO gust factors),
+        /// 1.41 at Moderate, 2 at Severe (square root: gust factor ~ 1 + k × turbulence intensity, kept within real ranges).
+        /// </summary>
+        public static double GustScale(double factor) => Math.Sqrt(Math.Max(0, factor) / 0.5);
+
         /// <summary>Name of the nearest level ("Off" only at exactly 0), e.g. 1.4 → "Light", 1.6 → "Moderate".</summary>
         public static string LevelName(double level) => level <= 0.001 ? LevelNames[0] : LevelNames[Mathf.Clamp((int)Math.Round(level, MidpointRounding.AwayFromZero), 1, LevelNames.Length - 1)];
 
