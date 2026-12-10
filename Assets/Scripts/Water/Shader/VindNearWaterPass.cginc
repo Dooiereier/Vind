@@ -79,7 +79,6 @@ sampler2D _WaveNormalMap2;
     #define VIND_REFL_DISTORT 20    // reflection distortion x (1 + this x roughness), roughness 0.8 at 7.8 m/s (Juno's: ~5 px per unit slope)
     #define VIND_REFL_STREAK 14     // reflection streak length x roughness, in Juno's distortion units (~5 px each)
     #define VIND_REFL_FADE 0.3      // crisp reflection strength taken off at full roughness
-    #define VIND_REFL_SUN_RING 0.40 // mirrored sun under cloud: tan of the ring's radius (~22 degrees, outside its glow) where the sky around it is read
     float4 _VindMinWave;           // leftover waves: x real wind, y live-wave spectrum wind, z / w least wind near coasts / far out, m/s
     sampler2D _VindLandMask;       // Vind land map (LandMask.cs): B distance to land, km
     float4 _VindLandOrigin;        // xy corner, z size (0 = no map), anchor-frame m
@@ -325,45 +324,6 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
                                        + tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((0.25 + j) * streak, 0, 0))).rgb
                                        + tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((0.75 + j) * streak, 0, 0))).rgb);
                 }
-            #endif
-
-            // The sun in Juno's mirrored sky (its disc and glow: the reflection camera sees no Volken clouds) under Volken's
-            // cloud shadow (VolkenCloudShadow.cginc): within ~12-16 degrees of the sun's mirror direction, the part brighter than
-            // the sky around it is blended to that sky's colour, fully below R 0.5, easing to none at R 1. The sky around: the
-            // middle two (by brightness) of 4 reads on a ~22 degree ring (VIND_REFL_SUN_RING). Never darker than that sky.
-            // Rejected: against the ambient light (black oval, user 307); darkest ring read (it caught the ship's reflection:
-            // dark ship copies, user 309); a ring inside the glow and brightness-only scaling (brown disc); a cut of only
-            // (1 - R) (the sun's huge excess left white specks).
-            #if WAVES
-            [branch] if (_VindCloudShadow * _VolkenCloudShadowValid > 0.5)
-            {
-                float3 sunDir = GetLightDirection(INPUT.worldPosition.xyz);
-                float cone = smoothstep(0.9613, 0.9781, dot(reflect(pixelDir, INPUT.worldNormal), sunDir));
-                float cut = cone > 0 ? cone * (1 - smoothstep(0.5, 1, VindCloudSun(INPUT.worldPosition.xyz))) : 0;
-                [branch] if (cut > 0.001)
-                {
-                    const float3 lw = float3(0.299, 0.587, 0.114);
-                    float2 uv = reflectionDistortionUVs.xy / max(reflectionDistortionUVs.w, 1e-6);
-                    float ry = 0.5 * VIND_REFL_SUN_RING * unity_CameraProjection._m11;   // ring radius in UV (half screen heights)
-                    float rx = ry * _ScreenParams.y / _ScreenParams.x;
-                    float3 c0 = tex2Dlod(_WaterReflectionTexture, float4(uv + float2(rx, 0), 0, 0)).rgb;
-                    float3 c1 = tex2Dlod(_WaterReflectionTexture, float4(uv - float2(rx, 0), 0, 0)).rgb;
-                    float3 c2 = tex2Dlod(_WaterReflectionTexture, float4(uv + float2(0, ry), 0, 0)).rgb;
-                    float3 c3 = tex2Dlod(_WaterReflectionTexture, float4(uv - float2(0, ry), 0, 0)).rgb;
-                    float l0 = dot(c0, lw), l1 = dot(c1, lw), l2 = dot(c2, lw), l3 = dot(c3, lw);
-                    float3 cLo = c0, cHi = c0;
-                    float lLo = l0, lHi = l0;
-                    if (l1 < lLo) { lLo = l1; cLo = c1; }
-                    if (l2 < lLo) { lLo = l2; cLo = c2; }
-                    if (l3 < lLo) { lLo = l3; cLo = c3; }
-                    if (l1 > lHi) { lHi = l1; cHi = c1; }
-                    if (l2 > lHi) { lHi = l2; cHi = c2; }
-                    if (l3 > lHi) { lHi = l3; cHi = c3; }
-                    float3 sky = 0.5 * (c0 + c1 + c2 + c3 - cLo - cHi);   // middle two: one odd read (the ship) cannot set it
-                    float lum = dot(reflection, lw);
-                    reflection = lerp(reflection, sky, cut * saturate((lum - dot(sky, lw)) / max(lum, 1e-4)));
-                }
-            }
             #endif
 
             // Hang on to the reflection texture sample. 

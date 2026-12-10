@@ -12,15 +12,15 @@ namespace Weather
     public static class CloudShadowLink
     {
         private static readonly int VindCloudShadow = Shader.PropertyToID("_VindCloudShadow");
-        private static readonly int VolkenValid = Shader.PropertyToID("_VolkenCloudShadowValid");
         private static Action<bool> _setWanted;
-        private static Action<int> _glintHandled;   // v1.1, optional: Vind dims the sea glint this frame, Volken skips its own
         private static string _name;
         private static bool _wanted;
         private static bool _globalOn;
 
         internal static void Register(Action<bool> setWanted, int version, string name) => Register(setWanted, null, version, name);
 
+        // v1.1's sea-glint hand-over is accepted but never called: nobody guesses the glint from the finished picture any more
+        // (sea-lighting reset); Volken keeps only its plain sea darkening.
         internal static void Register(Action<bool> setWanted, Action<int> glintHandled, int version, string name)
         {
             if (setWanted != null && version != 1)
@@ -35,10 +35,9 @@ namespace Weather
             }
 
             _setWanted = setWanted;
-            _glintHandled = setWanted == null ? null : glintHandled;
             _name = string.IsNullOrEmpty(name) ? "unnamed" : name;
             _wanted = false;
-            Debug.Log(Mod.LogPrefix + (setWanted == null ? "Cloud-shadow source removed." : "Cloud-shadow source registered: " + _name + (glintHandled != null ? ", with sea-glint hand-over." : ".")));
+            Debug.Log(Mod.LogPrefix + (setWanted == null ? "Cloud-shadow source removed." : "Cloud-shadow source registered: " + _name + "."));
         }
 
         /// <summary>Once per frame in flight: wanted while the setting is on and Vind draws water (sea layer or 3D water).</summary>
@@ -53,22 +52,6 @@ namespace Weather
             }
 
             SetGlobal(want);
-
-            // v1.1: Vind's 3D water will draw the sea this frame (all tiles below the hand-over height) and dims its whole glint
-            // by R, so Volken skips its own glint dimming this frame (not twice). Sent before any camera renders, only when sure
-            // (Volken counts only frame == Time.frameCount).
-            if (want && _glintHandled != null && NearWaves.SureToDraw && Shader.GetGlobalFloat(VolkenValid) > 0.5f)
-            {
-                try
-                {
-                    _glintHandled(Time.frameCount);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogError(Mod.LogPrefix + "Cloud-shadow source " + _name + ": sea-glint call failed, no longer used: " + e);
-                    _glintHandled = null;
-                }
-            }
         }
 
         /// <summary>Leaving flight: stop the source and switch the shaders' use off.</summary>
@@ -102,7 +85,6 @@ namespace Weather
             {
                 Debug.LogError(Mod.LogPrefix + "Cloud-shadow source " + _name + " failed; link dropped: " + e);
                 _setWanted = null;
-                _glintHandled = null;
                 _wanted = false;
             }
         }

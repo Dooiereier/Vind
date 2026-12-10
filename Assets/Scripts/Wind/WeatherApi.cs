@@ -153,10 +153,8 @@ namespace Weather
         public static void RegisterCloudShadowSource(Action<bool> setWanted, int version, string name) => CloudShadowLink.Register(setWanted, version, name);
 
         /// <summary>
-        /// Contract v1.1 (Volken looks for this overload first, else the one above; <paramref name="version"/> stays 1): as above,
-        /// plus <paramref name="seaGlintHandled"/>, which Vind calls with <c>Time.frameCount</c> in Update (before the frame renders)
-        /// every frame its 3D water drew the sea and dims the glint by R, with the maps valid; Volken then skips its own glint
-        /// dimming that frame (its sea darkening stays). Null: Volken dims as before.
+        /// Contract v1.1 (<paramref name="version"/> stays 1): as above. <paramref name="seaGlintHandled"/> is accepted but no longer
+        /// called (sea-lighting reset: no glint estimate on either side); kept so a Volken build still looking for it links.
         /// </summary>
         public static void RegisterCloudShadowSource(Action<bool> setWanted, Action<int> seaGlintHandled, int version, string name) =>
             CloudShadowLink.Register(setWanted, seaGlintHandled, version, name);

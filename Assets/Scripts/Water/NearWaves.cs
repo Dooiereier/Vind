@@ -133,9 +133,6 @@ namespace Weather
         public static bool Wanted => Quality != 0 && !BenchOff;
 
         // Sea effects off = Juno's own water everywhere (user: the master switch left the 3D waves on).
-        /// <summary>Last frame (Time.frameCount) a sea tile was drawn with Vind's near water (CloudShadowLink: Vind handles the glint).</summary>
-        public static int LastDrawFrame { get; private set; } = -10;
-
         public static bool On => Quality != 0 && WeatherSettings.Instance.SeaOn && !_failed && !BenchOff;
 
         /// <summary>Highest crest Vind's waves can reach, m (the shading layer is lifted above it).</summary>
@@ -197,7 +194,6 @@ namespace Weather
 
             BoatWaves.Probe(near);
 
-            LastDrawFrame = Time.frameCount;
             return near;
         }
 
@@ -216,40 +212,6 @@ namespace Weather
         }
 
         private static readonly Dictionary<Material, HandOver> HandOvers = new Dictionary<Material, HandOver>();
-
-        /// <summary>
-        /// In Update, before the frame renders: Vind's water will draw the sea this frame too (CloudShadowLink tells Volken it dims
-        /// the glint). Only if it drew last frame and every hand-over is clearly not about to switch: camera below 0.95 x the
-        /// hand-over height (switches at 1 x), or, before the far-planet blend was first seen, no blend last frame. A false yes
-        /// showed the undimmed reflection under cloud for a frame; a missed one only costs Volken its own dimming.
-        /// </summary>
-        public static bool SureToDraw
-        {
-            get
-            {
-                if (!On || LastDrawFrame != Time.frameCount - 1 || HandOvers.Count == 0)
-                {
-                    return false;
-                }
-
-                float alt = WhitecapLayer.CameraAltitude;
-                foreach (var h in HandOvers.Values)
-                {
-                    if (h.Frame != Time.frameCount - 1)
-                    {
-                        continue;   // another planet's water, not drawn last frame
-                    }
-
-                    bool sure = float.IsInfinity(h.Height) ? !h.SeenThisFrame : h.VindOn && alt < 0.95f * h.Height;
-                    if (!sure)
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-        }
 
         private static bool VindAtHeight(Material juno)
         {
