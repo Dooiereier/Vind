@@ -3,6 +3,7 @@
 #ifndef VIND_WHITECAPS_COMMON
 #define VIND_WHITECAPS_COMMON
             #include "UnityCG.cginc"
+            #include "VolkenCloudShadow.cginc"
 
             float4x4 _WorldToAnchor;   // world -> (east, north, up) metres from the anchor
             float3 _PlanetCenterWorld;
@@ -893,10 +894,18 @@
                     float hz = max(h.z, 0.05);
                     float tan2 = (1 - hz * hz) / (hz * hz);
                     float s2Avg = 0.003 + 0.00512 * max(_WindSpeed, 1.2);   // some ripples left at 0 wind (swell, last breaths), so calm slicks show
-                    float s2 = 0.003 + (s2Avg - 0.003) * rough;
+                    // Calm sea: the film slicks (Roughness) half as strong in the glint, fading where the open sea keeps its
+                    // leftover waves, and a narrower brightness swing: at 0 wind the glitter path broke into big, contrasty
+                    // bright and dark blotches (user, 83 against 85 at 13 km/h).
+                    float calmSea = 1 - smoothstep(1, 3.5, _WindSpeed);
+                    float roughG = 1 + (rough - 1) * lerp(1, 0.5 * (1 - 0.7 * offshore), calmSea);
+                    float s2 = 0.003 + 0.00512 * max(uSea, 1.2) - 0.003;   // spread for the waves here (leftover waves offshore)
+                    s2 = 0.003 + s2 * roughG;
                     float gNow = exp(-tan2 / s2) / s2 * 0.012 * day;
                     float gAvg = exp(-tan2 / s2Avg) / s2Avg * 0.012 * day;
-                    factor *= (0.35 + gNow) / (0.35 + gAvg);
+                    float glintRatio = clamp((0.35 + gNow) / (0.35 + gAvg), lerp(0.4, 0.75, calmSea), lerp(2.5, 1.35, calmSea));
+                    // Under Volken's clouds (VolkenCloudShadow.cginc): no glint to reshape, Juno's water underneath left alone.
+                    factor *= lerp(1, glintRatio, VindCloudSun(world));
                 }
 
                 return lerp(1, clamp(factor, 0.5, 1.6), fade);

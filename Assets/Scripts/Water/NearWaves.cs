@@ -25,15 +25,48 @@ namespace Weather
         private static Shader _shader;
         private static bool _failed;
 
-        public static bool On => WeatherSettings.Instance.Waves3D.Value == 1 && !_failed;
+        /// <summary>Frame-time bench only (WaterBenchmark): 3D waves off for a moment, settings untouched.</summary>
+        public static bool BenchOff;
+
+        /// <summary>Frame-time bench only: tessellation edge near the camera, px (0 = the Water quality level's).</summary>
+        public static float BenchTessellation;
+
+        /// <summary>Frame-time bench only: Water quality level to use instead of the setting (0 = the setting).</summary>
+        public static int BenchQuality;
+
+        private static bool _loggedLod;
+
+        /// <summary>Water quality 0 Off .. 3 High; new players and Reset to mod defaults get High (user).</summary>
+        public static int Quality
+        {
+            get
+            {
+                return BenchQuality > 0 ? BenchQuality : WeatherSettings.Instance.WaterQuality.Value;
+            }
+        }
+
+        /// <summary>3D waves full up to this distance from the camera, m (Water quality).</summary>
+        public static float FadeStart => Full[Mathf.Clamp(Quality, 1, 3)];
+
+        /// <summary>3D waves flat from this distance, m.</summary>
+        public static float FadeEnd => Flat[Mathf.Clamp(Quality, 1, 3)];
+
+        /// <summary>The 3D waves' inputs are wanted (live-wave heights): Water quality not Off, not benched off.</summary>
+        public static bool Wanted => Quality != 0 && !BenchOff;
+
+        // Sea effects off = Juno's own water everywhere (user: the master switch left the 3D waves on).
+        /// <summary>Last frame (Time.frameCount) a sea tile was drawn with Vind's near water (CloudShadowLink: Vind handles the glint).</summary>
+        public static int LastDrawFrame { get; private set; } = -10;
+
+        public static bool On => Quality != 0 && WeatherSettings.Instance.SeaOn && !_failed && !BenchOff;
 
         /// <summary>Highest crest Vind's waves can reach, m (the shading layer is lifted above it).</summary>
         public static float MaxCrest
         {
             get
             {
-                float u = WeatherSettings.Instance.SurfaceWindSpeed.Value;
-                return On ? 0.21f * u * u / 9.81f + SwellWaves.Hs : 0;
+                float w = WeatherSettings.Instance.SurfaceWindSpeed.Value, u = WaveWind(w, OffshoreMinWind);   // highest anywhere: fully grown
+                return On ? WindSea.Hs(u, float.NaN, w) * WeatherSettings.Instance.LiveStrength.Value / 100f + SwellWaves.Hs : 0;
             }
         }
 
@@ -77,7 +110,96 @@ namespace Weather
                 Refresh(material, near);
             }
 
+            BoatWaves.Probe(near);
+
+            LastDrawFrame = Time.frameCount;
             return near;
+        }
+
+        // Hand-over to Juno's water below its far-planet blend, per Juno water material (one per planet). Read per tile, Juno's
+        // BLEND_SCALED_SPACE switch flipped between frames at that height and the whole sea flickered between both looks
+        // (user video, orbit): now the lowest camera height the blend was seen at (in at least 3 of 8 frames) x 0.9 is the
+        // hand-over; Vind's water is used below it, back from 0.85 x it (no flipping), and its glare and sky reflection ease
+        // to Juno's over the last 40 % (_VindFade.w), so the hand-over does not show. Until the blend is first seen, the
+        // switch itself is followed.
+        private sealed class HandOver
+        {
+            public float Height = float.PositiveInfinity;   // m
+            public int Frame = -1, History;
+            public bool SeenThisFrame, VindOn = true;
+            public float Ease;
+        }
+
+        private static readonly Dictionary<Material, HandOver> HandOvers = new Dictionary<Material, HandOver>();
+
+        /// <summary>
+        /// In Update, before the frame renders: Vind's water will draw the sea this frame too (CloudShadowLink tells Volken it dims
+        /// the glint). Only if it drew last frame and every hand-over is clearly not about to switch: camera below 0.95 x the
+        /// hand-over height (switches at 1 x), or, before the far-planet blend was first seen, no blend last frame. A false yes
+        /// showed the undimmed reflection under cloud for a frame; a missed one only costs Volken its own dimming.
+        /// </summary>
+        public static bool SureToDraw
+        {
+            get
+            {
+                if (!On || LastDrawFrame != Time.frameCount - 1 || HandOvers.Count == 0)
+                {
+                    return false;
+                }
+
+                float alt = WhitecapLayer.CameraAltitude;
+                foreach (var h in HandOvers.Values)
+                {
+                    if (h.Frame != Time.frameCount - 1)
+                    {
+                        continue;   // another planet's water, not drawn last frame
+                    }
+
+                    bool sure = float.IsInfinity(h.Height) ? !h.SeenThisFrame : h.VindOn && alt < 0.95f * h.Height;
+                    if (!sure)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+        }
+
+        private static bool VindAtHeight(Material juno)
+        {
+            bool blend = juno.IsKeywordEnabled("BLEND_SCALED_SPACE") || Shader.IsKeywordEnabled("BLEND_SCALED_SPACE");
+            if (!HandOvers.TryGetValue(juno, out var h))
+            {
+                h = new HandOver();
+                HandOvers[juno] = h;
+            }
+
+            float alt = WhitecapLayer.CameraAltitude;   // last sea frame's
+            if (h.Frame != Time.frameCount)
+            {
+                h.Frame = Time.frameCount;
+                h.History = ((h.History << 1) | (h.SeenThisFrame ? 1 : 0)) & 0xFF;
+                h.SeenThisFrame = false;
+                int seen = 0;
+                for (int b = h.History; b != 0; b &= b - 1)
+                {
+                    seen++;
+                }
+
+                if (seen >= 3 && alt > 0 && 0.9f * alt < h.Height)
+                {
+                    h.Height = 0.9f * alt;
+                    Debug.Log(Mod.LogPrefix + "Juno's far-planet water seen from " + (alt / 1000).ToString("F1") + " km up: Vind's water hands over above "
+                        + (h.Height / 1000).ToString("F1") + " km.");
+                }
+
+                h.VindOn = float.IsInfinity(h.Height) || (h.VindOn ? alt < h.Height : alt < 0.85f * h.Height);
+                h.Ease = float.IsInfinity(h.Height) ? 0 : Mathf.SmoothStep(0, 1, Mathf.InverseLerp(0.6f * h.Height, h.Height, alt));
+            }
+
+            h.SeenThisFrame |= blend;
+            return float.IsInfinity(h.Height) ? !blend : h.VindOn;
         }
 
         private static Material _flattened;

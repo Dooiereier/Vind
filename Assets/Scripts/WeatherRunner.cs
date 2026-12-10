@@ -90,6 +90,7 @@ namespace Weather
                     Safe(NearTileTest.Clear);
                     Safe(LiveWaveDebug.Clear);
                     Safe(NearWaves.Clear);
+                    Safe(CloudShadowLink.Clear);
                     Safe(WindPanel.Forget);
                     Safe(PanelOrder.Forget);
                 }
@@ -101,9 +102,11 @@ namespace Weather
             PanelOrder.Update();
             WindPanel.Update();
             WindDial.Update();
+            Vario.Tick();
             NearTileTest.Update();
             LiveWaveDebug.Update();
             NearWaves.Update();
+            CloudShadowLink.Update();
             if (WeatherSettings.Instance.SeaOn)
             {
                 StockWater.Update();

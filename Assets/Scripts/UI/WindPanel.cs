@@ -388,27 +388,59 @@ namespace Weather
             var s = WeatherSettings.Instance;
             var model = new InspectorModel("WeatherSettingsPanel", "Advanced Settings");
             var group = new GroupModel("Vind settings");
+            string[] qualityNames = { "Off", "Low", "Medium", "High" };
+            var quality = new DropdownModel(
+                "Water quality",
+                () => qualityNames[NearWaves.Quality],
+                name => s.SetAndSave(s.WaterQuality, Math.Max(0, Array.IndexOf(qualityNames, name))),
+                qualityNames);
+            quality.Tooltip = "3D waves: the sea near the camera really rises and falls with the wind waves and the swell. High: the finest waves. Medium: nearly the same look, faster. Low: for slower computers; small waves are shaded instead of moving. Off: Juno's own flat water. Starts on High.";
+            group.Add(quality);
+            var bright = new SliderModel("Water brightness", () => s.WaterBrightness.Value, v => s.SetAndSave(s.WaterBrightness, Mathf.Round(v / 5) * 5), 50, 150, false);
+            bright.ValueFormatter = v => (Mathf.Round(v / 5) * 5).ToString("0") + " %";
+            bright.Tooltip = "Makes the whole sea lighter or darker, on top of each planet's own water colour. 100 % = Vind's normal look. Needs Sea effects on.";
+            group.Add(bright);
+            group.Add(new ToggleModel(
+                "Dim sun reflection in cloud shadows", () => s.CloudShadowWater.Value == 1, on => s.SetAndSave(s.CloudShadowWater, on ? 1 : 0),
+                "With the Volken cloud mod installed: the sun's reflection on the sea fades out inside the shadows of Volken's clouds, using Volken's cloud-shadow map. It draws no shadows itself; Volken darkens the sea. Without Volken this does nothing. On by default."));
             _swell = new SliderModel("Swell height", () => s.SwellHeight.Value, v => s.SetAndSave(s.SwellHeight, v < -0.05f ? -0.1f : Mathf.Max(0, Mathf.Round(v * 10) / 10)), -0.1f, 3, false);
             _swell.ValueFormatter = v => v < -0.05f ? "Auto (" + SwellName(s.SwellHeightNow) + ")" : SwellName(v);
-            _swell.Tooltip = "Long, low waves from storms far away: always there, also in calm wind. Far left: Auto, from the surface wind (Low in light wind, Heavy from about 17 m/s). Travels with the prevailing winds (or the fixed wind direction).";
+            _swell.Tooltip = "Long, low waves from storms far away: always there, also in calm wind. Far left: Auto, a calm-ocean swell (about 1.2 m), the same everywhere and not tied to the local wind. Travels with the prevailing winds (or the fixed wind direction).";
             _swellLength = new SliderModel("Swell length", () => s.SwellLength.Value, v => s.SetAndSave(s.SwellLength, v < 55 ? 50 : Mathf.Max(60, Mathf.Round(v / 10) * 10)), 50, 400, false);
             _swellLength.ValueFormatter = v => v < 55 ? "Auto (" + s.SwellLengthNow.ToString("0") + " m)" : (Mathf.Round(v / 10) * 10).ToString("0") + " m";
-            _swellLength.Tooltip = "Distance between swell crests: about 100-300 m on real oceans (8-15 s apart). Far left: Auto, from the surface wind (150 m in calm weather, longer in strong wind).";
+            _swellLength.Tooltip = "Distance between swell crests: about 100-300 m on real oceans (8-15 s apart). Far left: Auto, a typical ocean swell of 170 m.";
 
             group.Add(new ToggleModel(
                 "Link with Volken", () => s.LinkVolken.Value == 1, on => s.SetAndSave(s.LinkVolken, on ? 1 : 0),
                 "With the Volken cloud mod installed: clouds drift with this wind, and Volken's regional weather sets the low turbulence (within Off to Severe) and storms add squalls, except in your preserved preset where your sliders apply. Off: each mod uses only its own settings."));
-            group.Add(new ToggleModel(
-                "Wind indicator", () => s.WindDial.Value == 1, on => { s.SetAndSave(s.WindDial, on ? 1 : 0); _rebuildPending = true; },
-                "A grey triangle in the top-right corner pointing where the wind at the craft blows to, seen from above with the craft's heading up; the wind speed below. Drawn flat on the screen, no extra camera."));
             group.Add(new TextModel("Link status", () => !LocalWeather.Linked ? "Volken not found" : (s.LinkVolken.Value == 1 ? "Linked" : "Found, switched off")));
             var landed = new SliderModel("Wind on landed craft", () => s.LandedWind.Value, v => s.SetAndSave(s.LandedWind, Mathf.RoundToInt(v / 5) * 5), 0, 100, false);
             landed.ValueFormatter = v => (Mathf.RoundToInt(v / 5) * 5).ToString("0") + " %";
             landed.Tooltip = "How much of the wind pushes a craft while it touches the ground. Juno's wheels have little sideways grip, so full wind turns landed craft into the wind at once. Near the ground the wind is already weaker (about 70 % at 2 m); this comes on top.";
             group.Add(landed);
+            var thermals = new DropdownModel(
+                "Thermals",
+                () => Thermals.LevelNames[Mathf.Clamp(s.Thermals.Value, 0, Thermals.LevelNames.Length - 1)],
+                name => s.SetAndSave(s.Thermals, Math.Max(0, Array.IndexOf(Thermals.LevelNames, name))),
+                Thermals.LevelNames);
+            thermals.Tooltip = "Rising columns of warm air over sunny land, strongest in the early afternoon and in light wind; none at night, over the sea, in strong wind or storms. The same hot spots come back every 15 minutes or so and lean with the wind. Up to 5 m/s at Strong. With Volken linked they sit under its cumulus clouds. Off costs nothing.";
+            group.Add(thermals);
+            var climbSound = new SliderModel("Climb sound", () => s.ClimbSound.Value, v => s.SetAndSave(s.ClimbSound, v < 2.5f ? 0 : Mathf.Round(v / 5) * 5), 0, 100, false);
+            climbSound.ValueFormatter = v => v < 2.5f ? "Off" : (Mathf.Round(v / 5) * 5).ToString("0") + " %";
+            climbSound.Tooltip = "Beeps when the air around the craft rises (faster and higher the stronger it rises), like a glider's variometer: thermals, hill lift, any rising air. It follows the air, the same value as the wind indicator's climb bar, not your own climb rate. Below 3 km above the ground only. Far left: Off.";
+            group.Add(climbSound);
+            group.Add(new ToggleModel(
+                "Sink tone", () => s.SinkTone.Value == 1, on => s.SetAndSave(s.SinkTone, on ? 1 : 0),
+                "With the climb sound on: a low steady tone in clearly sinking air (below -2 m/s). Off: climb beeps only."));
             group.Add(new ToggleModel(
                 "Realistic wave speeds", () => s.RealWaveSpeeds.Value == 1, on => s.SetAndSave(s.RealWaveSpeeds, on ? 1 : 0),
-                "Waves move at the speed real waves of their length have (swell of 150 m: 15 m/s; wind sea at 10 m/s wind: 8-11 m/s), wave groups at half that, whitecaps slightly slower than the wind waves. Off: everything drifts slowly together."));
+                "Waves move at the speed real waves of their length have (swell of 150 m: 15 m/s; wind sea in 10 m/s wind: up to 7 m/s on the open sea, slower near coasts where the sea is still young), wave groups at half that, whitecaps slightly slower than the wind waves. Off: everything drifts slowly together."));
+            group.Add(new ToggleModel(
+                "Boats ride the swell", () => s.BoatSwell.Value == 1, on => s.SetAndSave(s.BoatSwell, on ? 1 : 0),
+                "With the 3D waves on: floating craft rise, fall and tilt with the swell you see, are pushed down its slopes and move with the water's circling motion. Off (both): Juno's own floating."));
+            group.Add(new ToggleModel(
+                "Boats ride the waves", () => s.BoatWaves.Value == 1, on => s.SetAndSave(s.BoatWaves, on ? 1 : 0),
+                "The same for the wind waves (the shorter waves the wind raises), as drawn: lower near coasts and in the lee. They reach the physics one frame late."));
             group.Add(new ToggleModel(
                 "Strong wind (up to 100 m/s)", () => s.StrongWind.Value == 1, SetStrongWind,
                 "Both wind sliders go up to 100 m/s (normally 20 m/s surface, 80 m/s high altitude). Turning it off brings higher settings back down."));

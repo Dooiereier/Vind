@@ -53,22 +53,56 @@ sampler2D _WaveNormalMap2;
     // Vind real-waves step 3 (NearWaves.cs): wind waves from the live-wave height maps (LiveWaves.compute Displace: x = sideways
     // east, y = height, z = sideways north, metres) plus the swell as three Gerstner waves (SwellWaves.cs), in the anchor frame
     // (x east, y north, z up); faded out by distance from the camera, Juno's own sine waves faded in instead.
-    sampler2D _VindDisp0;
-    sampler2D _VindDisp1;
+    // Each wind tile's turned 1.37x copy has maps of its own (B), timed for its size (LiveWaves.CopyTime): read from one tile's
+    // maps it ran 17 % fast (user). Shared samplers (16 per stage on d3d11).
+    Texture2D _VindDisp0, _VindDisp1, _VindDisp0B, _VindDisp1B;
+    SamplerState sampler_linear_repeat;   // Unity's inline sampler (a texture's own sampler failed where the compiler dropped that texture)
     sampler2D _VindCoastFetch;     // Vind coast map: R wind fetch, G swell shelter, km
-    sampler2D _VindNorm0;          // live-wave normal map of the fine tile (a = x, g = y, b = z): fine detail on the moving surface
+    // Live-wave normal maps (a = x, g = y, b = z) of the fine / medium tile; one sampler for both (16 per stage on d3d11).
+    Texture2D _VindNorm0;
+    SamplerState sampler_VindNorm0;
     float _VindDetail;             // strength of that detail (Live wave strength)
     sampler3D _VindNoiseTex;       // the sea layer's noise texture
     sampler2D _VindCoastMap;       // coast map: G swell delay, BA its gradient
     float4 _VindSea;               // x: sea shape (choppy), y: 1 = realistic speeds, z: coast effect, w: calm drift (m)
-    float4 _VindFoam;              // x: crest foam strength (wind), y: fully grown wind-sea Hs, m
+    float4 _VindFoam;              // x: white share of the sea (the sea layer's Monahan coverage), y: fully grown wind-sea Hs, m; z: wind travel angle (rad, anchor frame)
+    float _VindTessNear;           // tessellation edge length near the camera (Juno's own further out)
+    float4 _VindQuality;           // Water quality (NearWaves): x max cuts per edge, y fine-tile displacement reach m, z off-screen patch margin m (0 = no culling), w highest crest m (NearWaves.MaxCrest)
+    float _VindBlotchTest;         // TEMPORARY Blotch test (dev): 1 no detail patches, 2 no copy mix, 3 no medium tile, 4 no 3D-wave tilt, 5 no coast distance, 6 no lee / fetch
     float4x4 _VindWorldToAnchor;
     float4 _VindEast, _VindNorth, _VindUp;   // anchor axes in world
-    float4 _VindLen;               // x, y: wind tile sizes, m; z: sideways (choppy) share of the wind waves
-    float4 _VindFade;              // x: full waves up to, y: flat from (m from the camera); z: 1 = Vind waves on
+    float _VindSeaRadius;          // m: sea level's distance from the planet centre (reflection read at the flat sea, ApplyWaterEffects)
+    float4 _VindLen;               // x, y: wind tile sizes, m; z: sideways (choppy) share of the wind waves; w: 1 / sqrt(medium tile's height share)
+    float4 _VindFade;              // x: full waves up to, y: flat from (m from the camera); z: 1 = Vind waves on; w: 0-1 eased to Juno's glare and sky reflection (hand-over height, NearWaves.VindAtHeight)
     float4 _VindSwell;             // x: travel angle (rad, anchor frame), y: length, m; z: amplitude per unit strength, m; w: time, s
     float4 _VindCoast;             // xy: coast map origin, z: size, m; w: 1 = coast map on
+    #define VIND_REFL_DISTORT 20    // reflection distortion x (1 + this x roughness), roughness 0.8 at 7.8 m/s (Juno's: ~5 px per unit slope)
+    #define VIND_REFL_STREAK 14     // reflection streak length x roughness, in Juno's distortion units (~5 px each)
+    #define VIND_REFL_FADE 0.3      // crisp reflection strength taken off at full roughness
+    #define VIND_REFL_SUN_RING 0.40 // mirrored sun under cloud: tan of the ring's radius (~22 degrees, outside its glow) where the sky around it is read
+    float4 _VindMinWave;           // leftover waves: x real wind, y live-wave spectrum wind, z / w least wind near coasts / far out, m/s
+    sampler2D _VindLandMask;       // Vind land map (LandMask.cs): B distance to land, km
+    float4 _VindLandOrigin;        // xy corner, z size (0 = no map), anchor-frame m
+    #define VIND_OFFSHORE_START 0.5 // km from land: leftover-wave ramp (NearWaves.OffshoreStartKm / OffshoreFullKm)
+    #define VIND_OFFSHORE_FULL 8
     float4 _VindLee;               // x: grown fetch, m; y: swell shadow end, m
+    Texture2D _VindNorm1;
+    Texture2D _VindNorm0B, _VindNorm1B;   // the turned copies' normal maps (sampler_VindNorm0)
+    Texture2D _VindNorm2;          // small tile (8 m, ripples shorter than the fine tile shows; LiveWaves tile 2), near the camera
+    float4 _VindSmall;             // x: small tile size, m (0 = none); y: fine foam map size (texels)
+    Texture2D _VindFoam0;          // lasting foam of the fine / medium tile (LiveWaves.FoamMap: r lasting, g breaking now)
+    Texture2D _VindFoam1, _VindFoam0B, _VindFoam1B;   // B: the turned copies' foam
+    float _VindCopyRes;            // B maps' size against the tile's: 0.5 (own half-size maps), 1 (the tile's own, test switch off)
+    float4 _VindFoamSim;           // x: 1 = the foam maps are there; y, z: fine / medium lasting-foam level for its share; w: medium map size (texels)
+    float4 _VindCaps;              // x: Whitecap brightness slider, y: Distant whitecaps slider 0..1, z: whitecap size factor
+    float4 _VindSurf;              // x: Surf slider, y: surf height, m (swell and wind waves); z / w: swell / wind-wave share
+    float4 _VindBench;             // frame-time benches only (WaterBenchmark, VindTests): 1 skips x far wave texture, y near whitecaps, z leftover-wave ramp, w surf
+    float _VindRipple;             // 1 = Juno's ripples on (Juno ripples setting), 0 = off: how much of their look to stand in for
+    // Share of the waves' extra sky reflection kept (0 = averages to flat water, Water quality Off's blue; 1 = the full,
+    // greyer raise). Kept in step with SEA_SKY_LIFT (WhitecapsCommon.cginc); user: blue rather than grey, in between at most.
+    #define VIND_SKY_LIFT 0.0
+    #define VIND_COPY_TURN 0.2     // rad (11.5 deg): the second copy of each wind tile; 26 deg made its crests catch the light
+                                   // differently from the first, rough and smooth patches with outlines (user, 100)
 #endif
 
 #if WAVES
@@ -82,11 +116,17 @@ sampler2D _WaveNormalMap2;
 #endif
 
 
+// The lighting-quality keywords are fragment-only (VindNearWater.shader, build time); the other stages get a stand-in so
+// Juno's "Lighting Method Not Specified" check passes. Only the fragment stage uses the lighting method.
+#if !defined(SR_LIGHTING_NONE) && !defined(SR_LIGHTING_LOW) && !defined(SR_LIGHTING_MEDIUM) && !defined(SR_LIGHTING_HIGH)
+    #define SR_LIGHTING_LOW 1
+#endif
 #include "Assets/ModTools/Content/Shaders/SrStandardConstants.cginc"
 #include "Assets/ModTools/Content/Shaders/SrStandardShaderData.cginc"
 #include "Assets/ModTools/Content/Shaders/Sr2ShaderStructures.cginc"
 #include "Assets/ModTools/Content/Shaders/SrStandardEffects.cginc"
 #include "Assets/ModTools/Content/Shaders/Utils.cginc"
+#include "VolkenCloudShadow.cginc"
 
 
 // This combines ComputeNonStereoScreenPos and ComputeGrabScreenPos,
@@ -237,10 +277,90 @@ inline half4 ApplyWaterEffects(v2f INPUT, fixed3 normal, half4 fragColor, float3
             // Calculate the UVs by distorting the screen position based on the fragment normal
             half reflectionDistortionStrength = _WaterReflectionTexture_TexelSize.xy * (max(10, fragDepth) * _ReflectionDistortionStrength);
             half2 reflectionDistortion = normal.xy * reflectionDistortionStrength;
-            float4 reflectionDistortionUVs = float4(screenPos.xy + reflectionDistortion, screenPos.zw);
+            float4 reflectionBase = screenPos;
+            #if WAVES
+                // Juno's mirror image is made for the flat sea: a crest raised by metres read it at its own raised spot, so the
+                // craft's reflection was smeared and shifted away (user, 102). Read where the point lies on the flat sea instead
+                // (height from the anchor frame: plain float near the camera, no planet-sized numbers).
+                [branch] if (_VindFade.z > 0.5 && _VindSeaRadius > 0)
+                {
+                    float3 a = mul(_VindWorldToAnchor, float4(INPUT.worldPosition.xyz, 1)).xyz;
+                    float h = a.z + dot(a.xy, a.xy) / (2 * _VindSeaRadius);
+                    float3 up = normalize(INPUT.worldPosition.xyz - _planetCenter.xyz);
+                    float4 flatScreen = ComputeScreenPos(UnityWorldToClipPos(INPUT.worldPosition.xyz - up * h));
+                    reflectionBase = float4(flatScreen.xy, screenPos.z, flatScreen.w);
+                }
+            #endif
+            #if WAVES
+                // Wind roughens the mirror (user: a craft's reflection stayed a clean mirror image at 28 km/h): from 2 m/s real
+                // wind (full from ~4.5) the distortion grows with the Cox-Munk rms slope against 2 m/s', and the reflection is
+                // read as a short streak toward the viewer (4 taps averaged), so it breaks into soft streaks instead of sharp,
+                // flickering fragments; calm sea as before (one tap). VIND_REFL_*: tuned on WaterBench pictures.
+                float reflRough = 0;
+                [branch] if (_VindFade.z > 0.5)
+                {
+                    float rw = max(_VindMinWave.x, 0);
+                    reflRough = smoothstep(2, 4.5, rw) * (sqrt((0.003 + 0.00512 * rw) / 0.01324) - 1);   // 0 calm, 0.8 at 7.8 m/s, 1 at 10
+                    reflectionDistortion *= 1 + VIND_REFL_DISTORT * reflRough;
+                }
+            #endif
+            float4 reflectionDistortionUVs = float4(reflectionBase.xy + reflectionDistortion, reflectionBase.zw);
 
             // Sample the reflection texture
             half3 reflection = tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs)).rgb;
+            #if WAVES
+                [branch] if (reflRough > 0.001)
+                {
+                    float2 dir = reflectionDistortion / max(length(reflectionDistortion), 1e-6);
+                    float2 streak = float2(0.3 * dir.x, 1) * (VIND_REFL_STREAK * reflRough * _WaterReflectionTexture_TexelSize.y * max(10, fragDepth) * _ReflectionDistortionStrength);
+                    // Tap spacing jittered per pixel (fixed on screen, so no flicker): 4 even taps showed as stepped ghost copies.
+                    float2 pix = reflectionBase.xy / max(reflectionBase.w, 1e-6) * _ScreenParams.xy;
+                    float j = 0.5 * (frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715)))) - 0.5);
+                    reflection = 0.25 * (tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((-0.75 + j) * streak, 0, 0))).rgb
+                                       + tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((-0.25 + j) * streak, 0, 0))).rgb
+                                       + tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((0.25 + j) * streak, 0, 0))).rgb
+                                       + tex2Dproj(_WaterReflectionTexture, UNITY_PROJ_COORD(reflectionDistortionUVs + float4((0.75 + j) * streak, 0, 0))).rgb);
+                }
+            #endif
+
+            // The sun in Juno's mirrored sky (its disc and glow: the reflection camera sees no Volken clouds) under Volken's
+            // cloud shadow (VolkenCloudShadow.cginc): within ~12-16 degrees of the sun's mirror direction, the part brighter than
+            // the sky around it is blended to that sky's colour, fully below R 0.5, easing to none at R 1. The sky around: the
+            // middle two (by brightness) of 4 reads on a ~22 degree ring (VIND_REFL_SUN_RING). Never darker than that sky.
+            // Rejected: against the ambient light (black oval, user 307); darkest ring read (it caught the ship's reflection:
+            // dark ship copies, user 309); a ring inside the glow and brightness-only scaling (brown disc); a cut of only
+            // (1 - R) (the sun's huge excess left white specks).
+            #if WAVES
+            [branch] if (_VindCloudShadow * _VolkenCloudShadowValid > 0.5)
+            {
+                float3 sunDir = GetLightDirection(INPUT.worldPosition.xyz);
+                float cone = smoothstep(0.9613, 0.9781, dot(reflect(pixelDir, INPUT.worldNormal), sunDir));
+                float cut = cone > 0 ? cone * (1 - smoothstep(0.5, 1, VindCloudSun(INPUT.worldPosition.xyz))) : 0;
+                [branch] if (cut > 0.001)
+                {
+                    const float3 lw = float3(0.299, 0.587, 0.114);
+                    float2 uv = reflectionDistortionUVs.xy / max(reflectionDistortionUVs.w, 1e-6);
+                    float ry = 0.5 * VIND_REFL_SUN_RING * unity_CameraProjection._m11;   // ring radius in UV (half screen heights)
+                    float rx = ry * _ScreenParams.y / _ScreenParams.x;
+                    float3 c0 = tex2Dlod(_WaterReflectionTexture, float4(uv + float2(rx, 0), 0, 0)).rgb;
+                    float3 c1 = tex2Dlod(_WaterReflectionTexture, float4(uv - float2(rx, 0), 0, 0)).rgb;
+                    float3 c2 = tex2Dlod(_WaterReflectionTexture, float4(uv + float2(0, ry), 0, 0)).rgb;
+                    float3 c3 = tex2Dlod(_WaterReflectionTexture, float4(uv - float2(0, ry), 0, 0)).rgb;
+                    float l0 = dot(c0, lw), l1 = dot(c1, lw), l2 = dot(c2, lw), l3 = dot(c3, lw);
+                    float3 cLo = c0, cHi = c0;
+                    float lLo = l0, lHi = l0;
+                    if (l1 < lLo) { lLo = l1; cLo = c1; }
+                    if (l2 < lLo) { lLo = l2; cLo = c2; }
+                    if (l3 < lLo) { lLo = l3; cLo = c3; }
+                    if (l1 > lHi) { lHi = l1; cHi = c1; }
+                    if (l2 > lHi) { lHi = l2; cHi = c2; }
+                    if (l3 > lHi) { lHi = l3; cHi = c3; }
+                    float3 sky = 0.5 * (c0 + c1 + c2 + c3 - cLo - cHi);   // middle two: one odd read (the ship) cannot set it
+                    float lum = dot(reflection, lw);
+                    reflection = lerp(reflection, sky, cut * saturate((lum - dot(sky, lw)) / max(lum, 1e-4)));
+                }
+            }
+            #endif
 
             // Hang on to the reflection texture sample. 
             // We will use it as the indirect specular lighting later, rather than using a reflection probe.
@@ -787,14 +907,121 @@ half4 frag(v2f INPUT) : SV_Target
         fragColor.rgb *= 1 - saturate(emissiveStrength);
     }
 
+    // Not with the camera under water (Juno's UNDERWATER): Juno draws no glint there, so taking its glint off left negative
+    // light towards the sun, black with red / blue noise (user, 110); Juno's own under-water look is kept as it is.
+    float cloudSun = 1;   // sun transmittance under Volken's clouds (set below)
+    #if WAVES && UNITY_PASS_FORWARDBASE && !UNDERWATER
+        // Juno lights the water like a surface (sun x N.L on the reflection / refraction colour): with the steep 3D waves and
+        // their fine detail that shaded the sea like rock or snow (user, 47-49). The sun and sky light now use a smoother
+        // normal (the 3D waves flattened to 35 %, no detail); the detail keeps its Fresnel (ApplyWaterEffects, above) and its
+        // own sun glint, which replaces Juno's (Unity's GGX terms, as Juno's lighting): Juno's broad glint from the smooth
+        // normal is taken off and a sharp one on the drawn normals added, so sparkles sit on the facets that face the sun,
+        // thin out away from its reflection and leave blue water between (user, 70 / 71: glare across the whole view).
+        [branch] if (_VindFade.z > 0.5)
+        {
+            float3 detailNormal = INPUT.worldNormal;
+            float3 up = normalize(INPUT.worldPosition.xyz - _planetCenter);
+            float3 smoothNormal = normalize(lerp(up, vindShapeNormal, 0.35));
+            float3 lightDir = GetLightDirection(INPUT.worldPosition.xyz);
+            float3 toCamera = -pixelDir;
+            float3 halfDir = normalize(lightDir + toCamera);
+            half3 specColor = lerp(unity_ColorSpaceDielectricSpec.rgb, fragColor.rgb, metallic);
+            // Juno's: its roughness as Unity clamps it (0.002); the detail's: smooth water (0.03), widened only by the slopes
+            // the drawn normals cannot show (vindVar: far away, where the detail is below a pixel, the smooth glare from
+            // altitude). Worked out in float.
+            float alphaJ = max(PerceptualRoughnessToRoughness(SmoothnessToPerceptualRoughness(smoothness)), 0.002);
+            float alphaD = sqrt(0.03 * 0.03 + 2 * vindVar);
+            float termJ = 0, termD = 0;
+            [unroll] for (int g = 0; g < 2; g++)
+            {
+                float3 n = g == 0 ? detailNormal : smoothNormal;
+                float a = g == 0 ? alphaD : alphaJ;
+                float nl = saturate(dot(n, lightDir)), nv = abs(dot(n, toCamera)), nh = saturate(dot(n, halfDir));
+                float term = SmithJointGGXVisibilityTerm(nl, nv, a) * GGXTerm(nh, a) * UNITY_PI;
+                #ifdef UNITY_COLORSPACE_GAMMA
+                    // As Unity's BRDF1 in gamma colour space (Juno's): square root before N.L. Without it the subtraction
+                    // took far more than Juno's highlight and the glitter path showed pure black patches (user, 73 / 74).
+                    term = sqrt(max(1e-4, term));
+                #endif
+                term = max(0, term * nl);
+                termD = g == 0 ? term : termD;
+                termJ = g == 0 ? termJ : term;
+            }
+
+            UNITY_LIGHT_ATTENUATION(vindAtten, INPUT, INPUT.worldPosition.xyz);
+            // Balanced (mean: the drawn slopes' own glint, not Juno's on top), with a floor: at most 75 % of Juno's glint is
+            // taken off, so the glitter path never turns black (user, 65: a hole where a subtraction went below zero); capped
+            // for half precision.
+            // Only where the drawn detail is resolved (up to ~1-4 fine-tile texels per pixel): further out our glint is the
+            // smooth, wide glare, weaker than Juno's sharp peak at its centre, and the subtraction left a dark oval inside the
+            // glitter path (user, 105). There it only adds to Juno's, never takes off.
+            float resolved = 1 - smoothstep(1.0 / 256, 4.0 / 256, length(vindDX) + length(vindDY));
+            float glint = clamp(termD - termJ, -0.75 * termJ * resolved, 200);
+            glint = glint == glint ? glint : 0;   // NaN guard
+            glint *= 1 - _VindFade.w;   // Juno's own glint alone just below the hand-over to its water
+            // Under Volken's clouds (VolkenCloudShadow.cginc) the sun's glint goes with the cloud's transmittance R, the sun's
+            // diffuse light does not (Volken's sea pass darkens the sea): Juno's lighting below gets the sun x R (its glint and
+            // diffuse), its diffuse part (Unity's BRDF1 as Juno's: Disney diffuse on the same normal) is added back x (1 - R),
+            // and ours and the crest glow are x R. Exact, no estimate of Juno's glint taken off: subtracting it under R ~ 0
+            // left a black blob up to the horizon (user, 297 / 298).
+            cloudSun = VindCloudSun(INPUT.worldPosition.xyz);
+            [branch] if (cloudSun < 1)
+            {
+                half3 diffColor, specOut;
+                half oneMinusRefl;
+                diffColor = DiffuseAndSpecularFromMetallic(fragColor.rgb, metallic, specOut, oneMinusRefl);
+                float nl = saturate(dot(smoothNormal, lightDir)), nv = abs(dot(smoothNormal, toCamera));
+                float lh = saturate(dot(lightDir, halfDir));
+                half diffuseTerm = DisneyDiffuse(nv, nl, lh, SmoothnessToPerceptualRoughness(smoothness)) * nl;
+                emission += (1 - cloudSun) * diffColor * diffuseTerm * INPUT.lightColor.rgb * vindAtten;
+            }
+            // Crest glow (user, 92): sunlight through the thin top of a high crest glows blue-green. Only there: crest tops
+            // of the big waves (height above ~1 standard deviation) on steep faces turned to the camera, looking within ~30
+            // degrees of a sun lower than ~30 degrees, a third of the first strength (it lit whole wave faces azure, 97 / 98).
+            float3 sunFlat = lightDir - up * dot(lightDir, up), viewFlat = pixelDir - up * dot(pixelDir, up);
+            float toward = saturate(dot(viewFlat, sunFlat) * rsqrt(max(dot(viewFlat, viewFlat) * dot(sunFlat, sunFlat), 1e-8)));
+            float sunUp = dot(lightDir, up);
+            float glowSun = smoothstep(0, 0.05, sunUp) * (1 - smoothstep(0.3, 0.5, sunUp)) * smoothstep(0.85, 0.97, toward);
+            [branch] if (glowSun > 0.001 && pixelDist < 2000)
+            {
+                float hTop = _VindLen.w * VindWindTile(_VindDisp1, _VindDisp1B, vindAnchor, _VindLen.y, VindTileMixer(vindAnchor, _VindSwell.w), vindWarpM).y;
+                float crestTop = smoothstep(0.2, 0.45, hTop / max(_VindFoam.y, 0.05));
+                float steep = saturate((1 - dot(vindShapeNormal, up)) * 8) * saturate(dot(vindShapeNormal, toCamera) * 1.5);
+                emission += float3(0.04, 0.25, 0.2) * (crestTop * steep * glowSun * cloudSun) * INPUT.lightColor.rgb * vindAtten;
+            }
+            emission += glint * cloudSun * FresnelTerm(specColor, saturate(dot(lightDir, halfDir))) * INPUT.lightColor.rgb * vindAtten;
+            INPUT.worldNormal = smoothNormal;
+        }
+    #endif
+
     // Apply standard lighting and atmospheric effects
-    fragColor = ApplyStandardLightingAndAtmosphere(fragColor, metallic, smoothness, emission, pixelDir, pixelDist, 1, INPUT, indirectSpecular);
+    v2f litInput = INPUT;
+    litInput.lightColor.rgb *= cloudSun;   // the sun under Volken's clouds, for Juno's lighting only (diffuse added back above)
+    fragColor = ApplyStandardLightingAndAtmosphere(fragColor, metallic, smoothness, emission, pixelDir, pixelDist, 1, litInput, indirectSpecular);
 
     // Dither
     //fragColor.xyz = Dither(fragColor, float4(INPUT.worldPosition.xyz, 0), .05);
 
     #if WAVES
-        fragColor.rgb = lerp(fragColor.rgb, float3(0.9, 0.93, 0.95) * saturate(INPUT.lightColor.rgb + 0.15), saturate(vindFoam));
+        float3 capColor = float3(0.9, 0.93, 0.95) * saturate(INPUT.lightColor.rgb + 0.15);
+        // Foam lit as a rough white surface on the wave (sun x wrapped N.L of the wave shape, with shadows, plus sky light), a
+        // bright core and greyer, thinner edges: flat full-white caps read louder than their real share (user, preview
+        // Drafts/CapShade).
+        [branch] if (vindFoam > 0.001)
+        {
+            float3 capL = GetLightDirection(INPUT.worldPosition.xyz);
+            UNITY_LIGHT_ATTENUATION(capAtten, INPUT, INPUT.worldPosition.xyz);
+            float capNL = saturate(dot(vindShapeNormal, capL) * 0.7 + 0.3);
+            float capCore = saturate(vindCapCore * 1.2);
+            float3 capSky = 0.4 * saturate(INPUT.lightColor.rgb) + 0.06;
+            // Foam is partly see-through: lit from behind (looking towards the sun) it glows, so caps stay brighter than the
+            // glitter around them (user, 84 / 88: invisible towards the sun, grey wave faces turned away from it).
+            float capBack = pow(saturate(dot(pixelDir, capL)), 4);
+            capColor = 0.85 * (saturate(INPUT.lightColor.rgb) * (capNL + 0.8 * capBack) * capAtten + capSky) * lerp(0.72, 1.0, capCore);
+            vindFoam *= lerp(0.7, 1.0, capCore);
+        }
+
+        fragColor.rgb = lerp(fragColor.rgb, capColor, saturate(vindFoam));
     #endif
 
     #if BLEND_SCALED_SPACE

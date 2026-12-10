@@ -75,9 +75,15 @@ namespace Weather
         public StoredFloat RagReach { get; } = new StoredFloat("LookRagReach", 250, 0, 1500);
 
         /// <summary>How far out whitecap dots last before dimming and fading out, % (Wave settings slider; 100 = never fade).</summary>
-        public StoredFloat FarCapDensity { get; } = new StoredFloat("LookFarCapReach2", 80, 0, 100);
+        public StoredFloat FarCapDensity { get; } = new StoredFloat("LookFarCapReach4", 100, 0, 100);   // 100 % = natural (FarCapReach)
 
         public StoredFloat SpeckBrightness { get; } = new StoredFloat("LookSpecks", 1, 0, 3);
+
+        /// <summary>Water brightness, % (Vind settings): scales the sea layer's shading factor on top of each planet's own water colour.</summary>
+        public StoredFloat WaterBrightness { get; } = new StoredFloat("WaterBrightness", 100, 50, 150);
+
+        /// <summary>Dim sun reflection in cloud shadows (Vind settings): Volken's cloud-shadow map dims the sun glint (CloudShadowLink.cs).</summary>
+        public StoredInt CloudShadowWater { get; } = new StoredInt("CloudShadowWater", 1, 0, 1);
 
         /// <summary>A wave train is at half contrast where one wave is this many pixels long (smaller = further, more raster risk).</summary>
         public StoredFloat LineLimit { get; } = new StoredFloat("LookLineLimit3", 2, 1, 15);

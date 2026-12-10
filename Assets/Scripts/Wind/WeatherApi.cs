@@ -129,5 +129,36 @@ namespace Weather
         /// A later call replaces the source; null removes it.
         /// </summary>
         public static void RegisterWeatherSource(Func<IPlanetNode, Vector3d, double, float[], bool> source, string name) => LocalWeather.Register(source, name);
+
+        /// <summary>Doubles per cell in the <see cref="RegisterCumulusSource"/> buffer.</summary>
+        public const int CumulusStride = Thermals.CumulusStride;
+
+        /// <summary>
+        /// Optional (Version 1 still; found by name): registers the source of cumulus cells, so Vind's thermals sit under
+        /// the clouds. Vind calls <c>source(planet, planetPosition, radius, time, buffer)</c> on the main thread about every 2 s
+        /// per craft, only while Thermals is on and the link is on. The source fills up to buffer.Length / <see cref="CumulusStride"/>
+        /// cells within <c>radius</c> m and returns how many. Per cell: base centre x, y, z (planet frame, as INode.Position),
+        /// base height (m above the planet's radius), radius (m), growth stage (0 forming, 0.5 mature, 1 decaying), seconds
+        /// to the next change. It must not call into Weather. Where it reports none, Vind's own "blue" thermals fill in.
+        /// A later call replaces the source; null removes it.
+        /// </summary>
+        public static void RegisterCumulusSource(Func<IPlanetNode, Vector3d, double, double, double[], int> source, string name) => Thermals.RegisterCumulus(source, name);
+
+        /// <summary>
+        /// Optional (found by name): registers Volken's cloud-shadow map (contract v1, only <paramref name="version"/> 1 accepted).
+        /// Vind calls <c>setWanted(true)</c> on the main thread while its water uses the map ("Dim sun reflection in cloud shadows" on, Vind
+        /// water drawn) and <c>setWanted(false)</c> when it stops or the flight ends. The source then sets the
+        /// <c>_VolkenCloudShadow*</c> shader globals; Vind dims only its sun glint by R. Null removes it.
+        /// </summary>
+        public static void RegisterCloudShadowSource(Action<bool> setWanted, int version, string name) => CloudShadowLink.Register(setWanted, version, name);
+
+        /// <summary>
+        /// Contract v1.1 (Volken looks for this overload first, else the one above; <paramref name="version"/> stays 1): as above,
+        /// plus <paramref name="seaGlintHandled"/>, which Vind calls with <c>Time.frameCount</c> in Update (before the frame renders)
+        /// every frame its 3D water drew the sea and dims the glint by R, with the maps valid; Volken then skips its own glint
+        /// dimming that frame (its sea darkening stays). Null: Volken dims as before.
+        /// </summary>
+        public static void RegisterCloudShadowSource(Action<bool> setWanted, Action<int> seaGlintHandled, int version, string name) =>
+            CloudShadowLink.Register(setWanted, seaGlintHandled, version, name);
     }
 }
